@@ -1133,7 +1133,7 @@ fn view_code_preview<'a>(
 mod tests {
     use crate::contracts::{
         create_config_file_preview, AgentTarget, CatalogModel, PublicAuthentication,
-        PublicConnection,
+        PublicConnection, CLAUDE_CODE_PROXY_ENV_DEFAULTS,
     };
 
     fn sample_model(id: &str) -> CatalogModel {
@@ -1164,8 +1164,37 @@ mod tests {
             "claude-sonnet-4.6",
         )
         .expect("claude preview");
-        assert!(claude.contains("ANTHROPIC_BASE_URL"));
-        assert!(claude.contains("<LOCAL_API_KEY>"));
+        let claude_json: serde_json::Value =
+            serde_json::from_str(&claude).expect("valid claude preview json");
+        let claude_env = claude_json
+            .get("env")
+            .and_then(|value| value.as_object())
+            .expect("claude preview env object");
+        assert_eq!(
+            claude_env
+                .get("ANTHROPIC_BASE_URL")
+                .and_then(|value| value.as_str()),
+            Some("http://127.0.0.1:4141")
+        );
+        assert_eq!(
+            claude_env
+                .get("ANTHROPIC_MODEL")
+                .and_then(|value| value.as_str()),
+            Some("claude-sonnet-4.6")
+        );
+        assert_eq!(
+            claude_env
+                .get("ANTHROPIC_AUTH_TOKEN")
+                .and_then(|value| value.as_str()),
+            Some("<LOCAL_API_KEY>")
+        );
+        for &(key, value) in CLAUDE_CODE_PROXY_ENV_DEFAULTS {
+            assert_eq!(
+                claude_env.get(key).and_then(|entry| entry.as_str()),
+                Some(value),
+                "missing or mismatched default env {key}"
+            );
+        }
 
         let (_, codex) = create_config_file_preview(
             AgentTarget::Codex,

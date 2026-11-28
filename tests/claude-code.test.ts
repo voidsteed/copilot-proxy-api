@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, mock, test } from "bun:test"
+import { readFile } from "node:fs/promises"
 
 import type { HeaderReader } from "~/lib/claude-code"
 import type { ChatInitiatorPolicy } from "~/services/copilot/create-chat-completions"
 import type { ModelsResponse } from "~/services/copilot/get-models"
 
-import { resolveClaudeCodeInitiatorPolicy } from "~/lib/claude-code"
+import {
+  CLAUDE_CODE_PROXY_ENV_DEFAULTS,
+  resolveClaudeCodeInitiatorPolicy,
+} from "~/lib/claude-code"
 import { state } from "~/lib/state"
 import { server } from "~/server"
 
@@ -364,4 +368,65 @@ describe("POST /v1/messages gateway header forwarding", () => {
       }
     },
   )
+})
+
+describe("CLAUDE_CODE_PROXY_ENV_DEFAULTS cross-surface parity", () => {
+  test("desktop-rust contracts.rs matches CLAUDE_CODE_PROXY_ENV_DEFAULTS and uses it in create_config_file_preview", async () => {
+    const source = await readFile(
+      new URL("../desktop-rust/src/contracts.rs", import.meta.url),
+      "utf8",
+    )
+    const constMatch =
+      /pub const CLAUDE_CODE_PROXY_ENV_DEFAULTS: &\[\(&str, &str\)\] = &\[([\s\S]*?)\];/.exec(
+        source,
+      )
+    expect(constMatch).not.toBeNull()
+
+    const rustEntries = Array.from(
+      (constMatch?.[1] ?? "").matchAll(/\("([^"]+)",\s*"([^"]+)"\)/g),
+      ([, key, value]) => [key, value] as const,
+    )
+    expect(rustEntries).toEqual(Object.entries(CLAUDE_CODE_PROXY_ENV_DEFAULTS))
+
+    const previewStart = source.indexOf("pub fn create_config_file_preview(")
+    const previewEnd = source.indexOf("pub fn create_launch_preview(")
+    expect(previewStart).toBeGreaterThan(-1)
+    expect(previewEnd).toBeGreaterThan(previewStart)
+    const previewBody = source.slice(previewStart, previewEnd)
+    expect(previewBody).toContain("CLAUDE_CODE_PROXY_ENV_DEFAULTS")
+  })
+
+  test("README.md .claude/settings.json example stays in sync with CLAUDE_CODE_PROXY_ENV_DEFAULTS", async () => {
+    const readme = await readFile(
+      new URL("../README.md", import.meta.url),
+      "utf8",
+    )
+    const sectionStart = readme.indexOf(
+      "### Manual Configuration with `settings.json`",
+    )
+    expect(sectionStart).toBeGreaterThan(-1)
+    const jsonMatch = /```json\n([\s\S]*?)\n```/.exec(
+      readme.slice(sectionStart),
+    )
+    expect(jsonMatch).not.toBeNull()
+
+    const parsed = JSON.parse(jsonMatch?.[1] ?? "{}") as {
+      env?: Record<string, string>
+    }
+    const env = parsed.env ?? {}
+
+    for (const [key, value] of Object.entries(CLAUDE_CODE_PROXY_ENV_DEFAULTS)) {
+      expect(env[key]).toBe(value)
+    }
+
+    const managedKeys = Object.keys(env)
+      .filter(
+        (key) =>
+          key.startsWith("CLAUDE_CODE_")
+          || key.startsWith("DISABLE_NON_ESSENTIAL_"),
+      )
+      .toSorted()
+    const expectedKeys = Object.keys(CLAUDE_CODE_PROXY_ENV_DEFAULTS).toSorted()
+    expect(managedKeys).toEqual(expectedKeys)
+  })
 })

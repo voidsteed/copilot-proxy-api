@@ -11,6 +11,7 @@ import type {
   PublicConnection,
 } from "./contracts"
 
+import { CLAUDE_CODE_PROXY_ENV_DEFAULTS } from "../../../src/lib/claude-code"
 import { agentTargetSchema, isGoogleChatModel } from "./contracts"
 
 export type AgentMode = "file-configured" | "launch-configured" | "http"
@@ -233,11 +234,11 @@ function claudeSnippet(options: SnippetOptions): string {
     )
   else if (!agentConfig?.authenticationPresent)
     lines.push(environment("ANTHROPIC_AUTH_TOKEN", "dummy", shell))
-  if (!agentConfig)
-    lines.push(
-      environment("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1", shell),
-      environment("DISABLE_NON_ESSENTIAL_MODEL_CALLS", "1", shell),
-    )
+  if (!agentConfig) {
+    for (const [key, value] of Object.entries(CLAUDE_CODE_PROXY_ENV_DEFAULTS)) {
+      lines.push(environment(key, value, shell))
+    }
+  }
   return [...lines, "", "claude"].join("\n")
 }
 
@@ -461,8 +462,7 @@ export function createConfigFileSnippet(options: {
             ANTHROPIC_BASE_URL: connection.rootUrl,
             ANTHROPIC_MODEL: selectedModelId,
             ANTHROPIC_AUTH_TOKEN: token,
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-            DISABLE_NON_ESSENTIAL_MODEL_CALLS: "1",
+            ...CLAUDE_CODE_PROXY_ENV_DEFAULTS,
           },
         },
         null,
