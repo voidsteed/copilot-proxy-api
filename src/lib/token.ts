@@ -24,6 +24,7 @@ interface TokenRetryOptions {
 let copilotTokenRefresh:
   | { promise: Promise<string>; options: Required<TokenRetryOptions> }
   | undefined
+let copilotTokenRefreshTimer: ReturnType<typeof setInterval> | undefined
 
 export function getCopilotTokenWithRetry(
   attempts = 3,
@@ -119,7 +120,8 @@ export const setupCopilotToken = async () => {
 
   const refreshInterval = (refresh_in - 60) * 1000
 
-  setInterval(() => {
+  if (copilotTokenRefreshTimer) clearInterval(copilotTokenRefreshTimer)
+  copilotTokenRefreshTimer = setInterval(() => {
     consola.debug("Refreshing Copilot token")
     void refreshCopilotToken(undefined, {
       attempts: 5,
@@ -131,6 +133,7 @@ export const setupCopilotToken = async () => {
       )
     })
   }, refreshInterval)
+  copilotTokenRefreshTimer.unref()
 }
 
 interface SetupGitHubTokenOptions {

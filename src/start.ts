@@ -461,9 +461,10 @@ export async function runServer(options: RunServerOptions): Promise<void> {
     `🌐 Usage Viewer: https://voidsteed.github.io/copilot-proxy-api/dashboard.html?endpoint=${serverUrl}/usage`,
   )
 
-  serve({
+  const httpServer = serve({
     fetch: server.fetch as ServerHandler,
     port: options.port,
+    gracefulShutdown: false,
     // Bun's HTTP server defaults to a 10s idleTimeout, which closes the
     // client socket while we're still waiting on Copilot's upstream
     // response (Copilot can take 10-60s for large opus requests). Setting
@@ -471,6 +472,7 @@ export async function runServer(options: RunServerOptions): Promise<void> {
     // as "API Error: The socket connection was closed unexpectedly".
     bun: { idleTimeout: 0 },
   })
+  await httpServer.ready()
 
   consola.success(
     `Ready — ${state.models?.data.length ?? 0} models available. Point your client at ${serverUrl}`,
