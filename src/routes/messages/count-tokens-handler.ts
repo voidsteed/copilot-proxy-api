@@ -2,6 +2,7 @@ import type { Context } from "hono"
 
 import consola from "consola"
 
+import { readJsonBody } from "~/lib/request-json"
 import { setRequestLogMetadata } from "~/lib/request-log"
 import { state } from "~/lib/state"
 import { getTokenCount } from "~/lib/tokenizer"
@@ -16,7 +17,7 @@ export async function handleCountTokens(c: Context) {
   try {
     const anthropicBeta = c.req.header("anthropic-beta")
 
-    const anthropicPayload = await c.req.json<AnthropicMessagesPayload>()
+    const anthropicPayload = await readJsonBody<AnthropicMessagesPayload>(c)
 
     const openAIPayload = translateToOpenAI(anthropicPayload)
     setRequestLogMetadata(c, { model: openAIPayload.model })

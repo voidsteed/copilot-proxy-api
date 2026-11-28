@@ -15,6 +15,7 @@ import {
 import { HTTPError } from "~/lib/error"
 import { createPromptTooLongError } from "~/lib/prompt-too-long"
 import { checkRateLimit } from "~/lib/rate-limit"
+import { readJsonBody } from "~/lib/request-json"
 import { setRequestLogMetadata } from "~/lib/request-log"
 import { state } from "~/lib/state"
 import {
@@ -87,7 +88,7 @@ export async function handleCompletion(c: Context) {
   c.header("request-id", requestId)
   c.header("x-request-id", requestId)
 
-  const anthropicPayload = await c.req.json<AnthropicMessagesPayload>()
+  const anthropicPayload = await readJsonBody<AnthropicMessagesPayload>(c)
   // Lazy debug logging — JSON.stringify on a large payload is 5-30ms even
   // when debug output is suppressed. Guard with level check (debug = 4).
   if (consola.level >= 4) {

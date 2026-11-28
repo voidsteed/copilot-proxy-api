@@ -86,7 +86,25 @@ function sanitizeMessage(msg: string): string {
   return firstLine.length > 500 ? firstLine.slice(0, 500) + "…" : firstLine
 }
 
+function isClientAbortError(c: Context, error: unknown): boolean {
+  const signal = c.req.raw.signal
+  if (!signal.aborted) return false
+  return signal.reason !== undefined && Object.is(error, signal.reason)
+}
+
 export async function forwardError(c: Context, error: unknown) {
+  if (isClientAbortError(c, error)) {
+    consola.debug("Request cancelled by client")
+    const body: AnthropicErrorBody = {
+      type: "error",
+      error: {
+        type: "cancelled_error",
+        message: "Request cancelled",
+      },
+    }
+    return c.json(body, 499 as ContentfulStatusCode)
+  }
+
   consola.error("Error occurred:", error)
 
   if (error instanceof HTTPError) {

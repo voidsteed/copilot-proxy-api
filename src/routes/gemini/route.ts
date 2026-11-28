@@ -8,6 +8,7 @@ import { awaitApproval } from "~/lib/approval"
 import { HTTPError } from "~/lib/error"
 import { PromptTooLongError } from "~/lib/prompt-too-long"
 import { checkRateLimit } from "~/lib/rate-limit"
+import { readJsonBody } from "~/lib/request-json"
 import { setRequestLogMetadata } from "~/lib/request-log"
 import { state } from "~/lib/state"
 import { createChatCompletions } from "~/services/copilot/create-chat-completions"
@@ -130,7 +131,7 @@ function unsupportedToolError(body: unknown): string | undefined {
 async function readRequest(c: Context) {
   let body: unknown
   try {
-    body = await c.req.json()
+    body = await readJsonBody(c)
   } catch {
     throw new GeminiError("Request body must be valid JSON")
   }
