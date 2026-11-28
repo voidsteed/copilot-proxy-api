@@ -7,6 +7,7 @@ import type { ResponsesApiResponse } from "~/routes/responses/types"
 import type { Model } from "~/services/copilot/get-models"
 
 import { awaitApproval } from "~/lib/approval"
+import { resolveClaudeCodeInitiatorPolicy } from "~/lib/claude-code"
 import {
   fitContext,
   fitUnknownModelContext,
@@ -23,6 +24,7 @@ import {
   type ChatCompletionChunk,
   type ChatCompletionsPayload,
   type ChatCompletionResponse,
+  type ChatInitiatorPolicy,
 } from "~/services/copilot/create-chat-completions"
 import { createResponses } from "~/services/copilot/create-responses"
 
@@ -58,11 +60,14 @@ type CreateChatCompletionResponse = () => Promise<ChatCompletionResult>
 
 interface ChatCompletionFlowOptions {
   clientModel: string
+  initiatorPolicy: ChatInitiatorPolicy
   requestId: string
 }
 
-interface ResponsesFlowOptions extends ChatCompletionFlowOptions {
+interface ResponsesFlowOptions {
+  clientModel: string
   model: string
+  requestId: string
 }
 
 interface ChatCompletionStreamOptions extends ChatCompletionFlowOptions {
@@ -120,8 +125,11 @@ export async function handleCompletion(c: Context) {
     })
   }
 
+  const initiatorPolicy = resolveClaudeCodeInitiatorPolicy(c.req.raw.headers)
+
   return await handleChatCompletions(c, openAIPayload, {
     clientModel,
+    initiatorPolicy,
     requestId,
   })
 }
@@ -168,12 +176,17 @@ async function handleChatCompletions(
     consola.debug(`[${options.requestId}] Streaming response from Copilot`)
     return handleStreamingChatCompletion(
       c,
-      () => createChatCompletions(fittedPayload),
+      () =>
+        createChatCompletions(fittedPayload, {
+          initiatorPolicy: options.initiatorPolicy,
+        }),
       options,
     )
   }
 
-  const response = await createChatCompletions(fittedPayload)
+  const response = await createChatCompletions(fittedPayload, {
+    initiatorPolicy: options.initiatorPolicy,
+  })
   if (!isNonStreaming(response)) {
     throw new Error("Expected non-streaming response from Copilot")
   }

@@ -53,7 +53,10 @@ test("pre-aborted chat never contacts upstream", async () => {
   const abort = new AbortController()
   abort.abort(new Error("cancel before fetch"))
   await expectFailure(
-    createChatCompletions({ model: "fixture", messages: [] }, abort.signal),
+    createChatCompletions(
+      { model: "fixture", messages: [] },
+      { signal: abort.signal },
+    ),
     "cancel before fetch",
   )
   expect(fetchMock).not.toHaveBeenCalled()
@@ -80,7 +83,7 @@ test("chat uses actual fetch with its abort signal and upstream credentials", as
   try {
     const result = await createChatCompletions(
       { model: "fixture", messages: [{ role: "user", content: "hello" }] },
-      abort.signal,
+      { signal: abort.signal },
     )
     expect(result).toMatchObject({ id: "actual-fetch" })
     expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(abort.signal)
@@ -108,7 +111,7 @@ test("late abort settles pending SSE read and cancels upstream body", async () =
   const abort = new AbortController()
   const result = await createChatCompletions(
     { model: "fixture", messages: [], stream: true },
-    abort.signal,
+    { signal: abort.signal },
   )
   if (!(Symbol.asyncIterator in result)) throw new Error("Expected SSE")
   expect((await result.next()).value).toEqual({ data: '{"first":true}' })
@@ -155,7 +158,7 @@ test("abort after headers cancels body before an SSE consumer begins iteration",
   const abort = new AbortController()
   const result = await createChatCompletions(
     { model: "fixture", messages: [], stream: true },
-    abort.signal,
+    { signal: abort.signal },
   )
   abort.abort(new Error("cancel before iteration"))
   if (!(Symbol.asyncIterator in result)) throw new Error("Expected SSE")

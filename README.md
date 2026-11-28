@@ -119,6 +119,7 @@ What works:
 - Stop-reason mapping including `content_filter` → `refusal` (Claude Code has dedicated UX for refusal blocks).
 - Responses-only models preserve supported `output_config.effort` settings and report output token-limit truncation as `max_tokens`, for both streaming and non-streaming Messages requests.
 - PDF text extraction for `document` blocks ≤ 3 MB. Password-protected PDFs are rejected with a Claude-Code-recognizable error message.
+- `/v1/messages` reads Claude Code gateway hint headers (`x-claude-code-request-class` and `x-claude-code-agent-id`) and sets the upstream Copilot `X-Initiator` header to `agent` for auxiliary classifier, compaction, subagent, and workflow calls.
 
 Known gaps (these reflect Copilot's actual capabilities — they are not bugs to file):
 
@@ -126,6 +127,7 @@ Known gaps (these reflect Copilot's actual capabilities — they are not bugs to
 - **No real prompt cache writes.** Copilot's API exposes a `prompt_tokens_details.cached_tokens` counter that the proxy maps to `cache_read_input_tokens`. There is no `cache_creation_input_tokens` because Copilot doesn't write caches on our behalf. The proxy strips client-supplied `cache_control` markers via translation.
 - **No `thinking` blocks in responses.** Copilot doesn't expose extended thinking. Inbound `thinking` blocks from the assistant turn history are dropped on the request side rather than promoted to text (which would corrupt turn semantics).
 - **No server tools.** `computer_use`, `web_search`, `code_execution`, `text_editor`, `bash`, and other Anthropic-hosted tools are not implemented — Copilot has no equivalents.
+- **No server-side auto mode classifier.** GitHub Copilot does not support Anthropic server-side auto mode classifier checks (`safeguards` and `safeguard_results`). Setting `CLAUDE_CODE_AUTO_MODE_SERVER=0` suppresses the server-eligibility notice while Claude Code runs auto mode with client-side checks.
 - **No Files API, Batches API, `mcp_servers` field, organization headers.** Claude Code does not depend on these for the proxy use case.
 - **No image-only PDFs.** PDF support is text-only via `pdf-parse`. Visual-only PDFs (scans, image-only diagrams) lose their content. For larger / image-heavy PDFs, Claude Code already pre-extracts to images on its side before sending.
 - **No live `api.anthropic.com` tests in CI.** The verify harness (`bun run verify`) is fixture-based and runs offline.
@@ -421,8 +423,10 @@ Here is an example `.claude/settings.json` file:
     "ANTHROPIC_AUTH_TOKEN": "dummy",
     "ANTHROPIC_MODEL": "claude-opus-5",
     "ANTHROPIC_SMALL_FAST_MODEL": "claude-sonnet-5",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     "DISABLE_NON_ESSENTIAL_MODEL_CALLS": "1",
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+    "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+    "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1"
   },
   "permissions": {
     "deny": ["WebSearch"]

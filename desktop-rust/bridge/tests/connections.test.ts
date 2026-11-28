@@ -9,6 +9,7 @@ import type {
   DesktopModel,
 } from "../shared/contracts"
 
+import { CLAUDE_CODE_PROXY_ENV_DEFAULTS } from "../../../src/lib/claude-code"
 import {
   isGoogleChatModel,
   nativeConnectionSchema,
@@ -64,26 +65,31 @@ const payloadSchema = z.union([
     .strict(),
   z.object({ model: z.string(), input: z.string().min(1) }).strict(),
 ])
-const posixStubs = String.raw`
-COPILOT_PROXY_API_KEY=''
-ANTHROPIC_BASE_URL=''
-ANTHROPIC_AUTH_TOKEN=''
-ANTHROPIC_MODEL=''
-CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=''
-DISABLE_NON_ESSENTIAL_MODEL_CALLS=''
-OPENCODE_CONFIG_CONTENT=''
-GOOGLE_GEMINI_BASE_URL=''
-GEMINI_API_KEY=''
-record() { printf '%s\0' "$@"; }
-claude() {
-  record claude "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" "$ANTHROPIC_MODEL" \
-    "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "$DISABLE_NON_ESSENTIAL_MODEL_CALLS" "$@"
-}
-codex() { record codex "$COPILOT_PROXY_API_KEY" "$@"; }
-opencode() { record opencode "$OPENCODE_CONFIG_CONTENT" "$@"; }
-agy() { record agy "$GOOGLE_GEMINI_BASE_URL" "$GEMINI_API_KEY" "$@"; }
-curl() { record curl "$@"; }
-`
+const claudeDefaultEntries = Object.entries(CLAUDE_CODE_PROXY_ENV_DEFAULTS)
+const claudeDefaultInit = claudeDefaultEntries
+  .map(([key]) => `${key}=''`)
+  .join("\n")
+const claudeDefaultArgs = claudeDefaultEntries
+  .map(([key]) => `"$${key}"`)
+  .join(" ")
+const posixStubs = [
+  "COPILOT_PROXY_API_KEY=''",
+  "ANTHROPIC_BASE_URL=''",
+  "ANTHROPIC_AUTH_TOKEN=''",
+  "ANTHROPIC_MODEL=''",
+  claudeDefaultInit,
+  "OPENCODE_CONFIG_CONTENT=''",
+  "GOOGLE_GEMINI_BASE_URL=''",
+  "GEMINI_API_KEY=''",
+  String.raw`record() { printf '%s\0' "$@"; }`,
+  "claude() {",
+  `  record claude "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" "$ANTHROPIC_MODEL" ${claudeDefaultArgs} "$@"`,
+  "}",
+  'codex() { record codex "$COPILOT_PROXY_API_KEY" "$@"; }',
+  'opencode() { record opencode "$OPENCODE_CONFIG_CONTENT" "$@"; }',
+  'agy() { record agy "$GOOGLE_GEMINI_BASE_URL" "$GEMINI_API_KEY" "$@"; }',
+  'curl() { record curl "$@"; }',
+].join("\n")
 
 function snippet(target: AgentTarget, selectedModel = model): string {
   return createConnectionSnippet({
@@ -118,8 +124,7 @@ describe.skipIf(!posixShell)("executable POSIX connection snippets", () => {
       "http://localhost:43219",
       apiKey,
       modelId,
-      "1",
-      "1",
+      ...Object.values(CLAUDE_CODE_PROXY_ENV_DEFAULTS),
     ])
   })
 
@@ -688,6 +693,9 @@ describe("config file snippets", () => {
     expect(claude.env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:4141")
     expect(claude.env.ANTHROPIC_AUTH_TOKEN).toBe("secret-local-key")
     expect(claude.env.ANTHROPIC_MODEL).toBe("gpt-5.4")
+    for (const [key, value] of Object.entries(CLAUDE_CODE_PROXY_ENV_DEFAULTS)) {
+      expect(claude.env[key]).toBe(value)
+    }
 
     const codex = createConfigFileSnippet({
       target: "codex",

@@ -19,6 +19,7 @@ import {
   configuredProxyConnections,
   inspectAgentConfigs,
 } from "./lib/agent-config"
+import { CLAUDE_CODE_PROXY_ENV_DEFAULTS } from "./lib/claude-code"
 import { probeLegacyProxy } from "./lib/legacy-proxy"
 import { parseLocalApiKeys } from "./lib/local-auth"
 import { ensurePaths } from "./lib/paths"
@@ -173,8 +174,7 @@ export async function claudeCodeCommand(options: {
           options.connection.authentication.key
         : undefined,
       ANTHROPIC_MODEL: selected,
-      DISABLE_NON_ESSENTIAL_MODEL_CALLS: "1",
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      ...CLAUDE_CODE_PROXY_ENV_DEFAULTS,
     },
     "claude",
   )

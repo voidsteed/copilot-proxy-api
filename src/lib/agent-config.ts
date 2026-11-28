@@ -10,6 +10,7 @@ import type {
   NativeConnection,
 } from "~/lib/proxy-contracts"
 
+import { CLAUDE_CODE_PROXY_ENV_DEFAULTS } from "~/lib/claude-code"
 import {
   agentModelChoicesSchema,
   configurableAgentSchema,
@@ -286,14 +287,9 @@ function claudePlan(state: Inspection, proposal: string | null) {
     kind: "root",
   })
   const authenticationPresent = claudeAuthentication(state)
-  addMissing(state, {
-    path: ["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
-    value: "1",
-  })
-  addMissing(state, {
-    path: ["env", "DISABLE_NON_ESSENTIAL_MODEL_CALLS"],
-    value: "1",
-  })
+  for (const [key, value] of Object.entries(CLAUDE_CODE_PROXY_ENV_DEFAULTS)) {
+    addMissing(state, { path: ["env", key], value })
+  }
   return { model, rootUrl, apiUrl: null, authenticationPresent }
 }
 

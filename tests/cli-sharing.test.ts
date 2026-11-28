@@ -24,6 +24,7 @@ import type {
 import { runAuth } from "~/auth"
 import { runCheckUsage } from "~/check-usage"
 import { getDebugInfo } from "~/debug"
+import { CLAUDE_CODE_PROXY_ENV_DEFAULTS } from "~/lib/claude-code"
 import { probeLegacyProxy } from "~/lib/legacy-proxy"
 import {
   creatorLeaseSchema,
@@ -462,6 +463,20 @@ test.each(["win32", "linux"] as const)(
   },
 )
 
+function decodeCommand(generated: string): string {
+  return generated.startsWith("powershell.exe -NoProfile -EncodedCommand ") ?
+      Buffer.from(generated.split(" ").at(-1) ?? "", "base64").toString(
+        "utf16le",
+      )
+    : generated
+}
+
+function formatEnv(key: string, value: string): string {
+  return process.platform === "win32" ?
+      `$env:${key} = '${value}'`
+    : `${key}='${value}'`
+}
+
 describe("Claude instructions reflect saved config and actual auth", () => {
   test("a ready existing config uses its exact alias and keeps the small model independently configured", async () => {
     await mkdir(join(directory, ".claude"))
@@ -504,34 +519,28 @@ describe("Claude instructions reflect saved config and actual auth", () => {
     })
     const filename = join(directory, ".claude", "settings.json")
     await writeFile(filename, text)
-    const generated = await claudeCodeCommand({
-      homeDirectory: directory,
-      connection,
-      catalog: [model],
-    })
-    const command =
-      generated.startsWith("powershell.exe -NoProfile -EncodedCommand ") ?
-        Buffer.from(generated.split(" ").at(-1) ?? "", "base64").toString(
-          "utf16le",
-        )
-      : generated
-    if (process.platform === "win32") {
-      expect(command).toContain(
-        "$env:ANTHROPIC_BASE_URL = 'http://localhost:48923/'",
-      )
-      expect(command).toContain(
-        "$env:ANTHROPIC_AUTH_TOKEN = 'fixture-real-key''with$metacharacters'",
-      )
-      expect(command).toContain(
-        "$env:ANTHROPIC_MODEL = 'claude-sonnet-5.5[1m]'",
-      )
+    const command = decodeCommand(
+      await claudeCodeCommand({
+        homeDirectory: directory,
+        connection,
+        catalog: [model],
+      }),
+    )
+    expect(command).toContain(
+      formatEnv("ANTHROPIC_BASE_URL", "http://localhost:48923/"),
+    )
+    expect(command).toContain(
+      process.platform === "win32" ?
+        "$env:ANTHROPIC_AUTH_TOKEN = 'fixture-real-key''with$metacharacters'"
+      : String.raw`ANTHROPIC_AUTH_TOKEN='fixture-real-key'\''with$metacharacters'`,
+    )
+    expect(command).toContain(
+      formatEnv("ANTHROPIC_MODEL", "claude-sonnet-5.5[1m]"),
+    )
+    if (process.platform === "win32")
       expect(command.endsWith("; claude")).toBe(true)
-    } else {
-      expect(command).toContain("ANTHROPIC_BASE_URL='http://localhost:48923/'")
-      expect(command).toContain(
-        String.raw`ANTHROPIC_AUTH_TOKEN='fixture-real-key'\''with$metacharacters'`,
-      )
-      expect(command).toContain("ANTHROPIC_MODEL='claude-sonnet-5.5[1m]'")
+    for (const [key, value] of Object.entries(CLAUDE_CODE_PROXY_ENV_DEFAULTS)) {
+      expect(command).toContain(formatEnv(key, value))
     }
     expect(command).not.toContain("ANTHROPIC_SMALL_FAST_MODEL")
     expect(command).not.toContain("dummy")
@@ -543,25 +552,20 @@ describe("Claude instructions reflect saved config and actual auth", () => {
       ...connection,
       authentication: { kind: "none" },
     })
-    const generated = await claudeCodeCommand({
-      homeDirectory: directory,
-      connection: unkeyed,
-      catalog: [model],
-      selectModel: () => Promise.resolve(model.id),
-    })
-    const command =
-      generated.startsWith("powershell.exe -NoProfile -EncodedCommand ") ?
-        Buffer.from(generated.split(" ").at(-1) ?? "", "base64").toString(
-          "utf16le",
-        )
-      : generated
+    const command = decodeCommand(
+      await claudeCodeCommand({
+        homeDirectory: directory,
+        connection: unkeyed,
+        catalog: [model],
+        selectModel: () => Promise.resolve(model.id),
+      }),
+    )
     expect(command).not.toContain("ANTHROPIC_AUTH_TOKEN")
     expect(command).not.toContain("dummy")
-    expect(command).toContain(
-      process.platform === "win32" ?
-        "$env:ANTHROPIC_MODEL = 'claude-sonnet-5.5'"
-      : "ANTHROPIC_MODEL='claude-sonnet-5.5'",
-    )
+    expect(command).toContain(formatEnv("ANTHROPIC_MODEL", "claude-sonnet-5.5"))
+    for (const [key, value] of Object.entries(CLAUDE_CODE_PROXY_ENV_DEFAULTS)) {
+      expect(command).toContain(formatEnv(key, value))
+    }
   })
 })
 

@@ -27,6 +27,7 @@ import {
   getAgentConfigFolder,
   inspectAgentConfigs,
 } from "~/lib/agent-config"
+import { CLAUDE_CODE_PROXY_ENV_DEFAULTS } from "~/lib/claude-code"
 import {
   agentModelChoicesSchema,
   modelSchema,
@@ -368,19 +369,6 @@ describe("missing-only configuration", () => {
     const path = await seed("claude-code", before)
     expect(await configure("claude-code")).toMatchObject({ kind: "conflict" })
     expect(await readFile(path, "utf8")).toBe(before)
-  })
-
-  test("preserves a configured model while adding a missing endpoint and flags", async () => {
-    const before =
-      '{ "env": { "ANTHROPIC_MODEL": "claude-sonnet-5.5[1m]", "ANTHROPIC_AUTH_TOKEN": "existing", "DISABLE_NON_ESSENTIAL_MODEL_CALLS": false } }'
-    const path = await seed("claude-code", before)
-    expect(await configure("claude-code")).toMatchObject({ kind: "added" })
-    expect(jsonDocument(await readFile(path, "utf8")).env).toMatchObject({
-      ANTHROPIC_MODEL: "claude-sonnet-5.5[1m]",
-      ANTHROPIC_BASE_URL: connection.rootUrl,
-      ANTHROPIC_AUTH_TOKEN: "existing",
-      DISABLE_NON_ESSENTIAL_MODEL_CALLS: false,
-    })
   })
 
   test("refuses a conflicting endpoint without partially adding other settings", async () => {
@@ -833,5 +821,34 @@ describe("auth edge cases, stopped-gateway validation, and contract upgrades", (
     expect(modelSchema.parse({ ...catalog[0], type: "embeddings" }).type).toBe(
       "embeddings",
     )
+  })
+})
+
+describe("Claude Code proxy env defaults", () => {
+  test("writes all proxy env defaults when creating a fresh Claude Code config", async () => {
+    expect(await configure("claude-code")).toMatchObject({ kind: "added" })
+    expect(
+      jsonDocument(await readFile(configPath("claude-code"), "utf8")).env,
+    ).toEqual({
+      ANTHROPIC_MODEL: "claude-sonnet-5.5",
+      ANTHROPIC_BASE_URL: connection.rootUrl,
+      ANTHROPIC_AUTH_TOKEN: "dummy",
+      ...CLAUDE_CODE_PROXY_ENV_DEFAULTS,
+    })
+  })
+
+  test("preserves a configured model and explicit overrides while adding missing endpoint and defaults", async () => {
+    const before =
+      '{ "env": { "ANTHROPIC_MODEL": "claude-sonnet-5.5[1m]", "ANTHROPIC_AUTH_TOKEN": "existing", "DISABLE_NON_ESSENTIAL_MODEL_CALLS": false, "CLAUDE_CODE_AUTO_MODE_SERVER": "1" } }'
+    const path = await seed("claude-code", before)
+    expect(await configure("claude-code")).toMatchObject({ kind: "added" })
+    expect(jsonDocument(await readFile(path, "utf8")).env).toMatchObject({
+      ...CLAUDE_CODE_PROXY_ENV_DEFAULTS,
+      ANTHROPIC_MODEL: "claude-sonnet-5.5[1m]",
+      ANTHROPIC_BASE_URL: connection.rootUrl,
+      ANTHROPIC_AUTH_TOKEN: "existing",
+      DISABLE_NON_ESSENTIAL_MODEL_CALLS: false,
+      CLAUDE_CODE_AUTO_MODE_SERVER: "1",
+    })
   })
 })

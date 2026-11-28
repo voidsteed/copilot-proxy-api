@@ -14,14 +14,34 @@ import {
 } from "~/lib/prompt-too-long"
 import { state } from "~/lib/state"
 
+export type ChatInitiatorPolicy = "from-messages" | "agent"
+
+export interface CreateChatCompletionsOptions {
+  signal?: AbortSignal
+  initiatorPolicy?: ChatInitiatorPolicy
+}
+
+function resolveChatInitiator(
+  payload: ChatCompletionsPayload,
+  policy: ChatInitiatorPolicy,
+): "agent" | "user" {
+  if (policy === "agent") return "agent"
+  const isAgentCall = payload.messages.some(
+    (msg) => msg.role === "assistant" || msg.role === "tool",
+  )
+  return isAgentCall ? "agent" : "user"
+}
+
 export const createChatCompletions = async (
   payload: ChatCompletionsPayload,
-  signal?: AbortSignal,
+  options?: CreateChatCompletionsOptions,
 ) => {
   if (!state.copilotToken) throw new Error("Copilot token not found")
 
-  const isAgentCall = payload.messages.some(
-    (msg) => msg.role === "assistant" || msg.role === "tool",
+  const signal = options?.signal
+  const initiator = resolveChatInitiator(
+    payload,
+    options?.initiatorPolicy ?? "from-messages",
   )
   const model = state.models?.data.find((m) => m.id === payload.model)
   const wireRequest = prepareChatCompletionsWireRequest(
@@ -31,7 +51,7 @@ export const createChatCompletions = async (
 
   const headers: Record<string, string> = {
     ...copilotHeaders(state, wireRequest.enableVision),
-    "X-Initiator": isAgentCall ? "agent" : "user",
+    "X-Initiator": initiator,
   }
 
   const maxOutputTokens =

@@ -779,6 +779,13 @@ pub enum BridgeInbound {
     Shutdown,
 }
 
+pub const CLAUDE_CODE_PROXY_ENV_DEFAULTS: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ("DISABLE_NON_ESSENTIAL_MODEL_CALLS", "1"),
+    ("CLAUDE_CODE_AUTO_MODE_SERVER", "0"),
+    ("CLAUDE_CODE_GATEWAY_HINT_HEADERS", "1"),
+];
+
 pub fn create_config_file_preview(
     target: AgentTarget,
     connection: Option<&PublicConnection>,
@@ -796,14 +803,24 @@ pub fn create_config_file_preview(
     match target {
         AgentTarget::ClaudeCode => {
             let token = if keyed { "<LOCAL_API_KEY>" } else { "dummy" };
+            let mut env = serde_json::Map::new();
+            env.insert(
+                "ANTHROPIC_BASE_URL".to_string(),
+                Value::String(root_url.to_string()),
+            );
+            env.insert(
+                "ANTHROPIC_MODEL".to_string(),
+                Value::String(model_id.to_string()),
+            );
+            env.insert(
+                "ANTHROPIC_AUTH_TOKEN".to_string(),
+                Value::String(token.to_string()),
+            );
+            for &(key, value) in CLAUDE_CODE_PROXY_ENV_DEFAULTS {
+                env.insert(key.to_string(), Value::String(value.to_string()));
+            }
             let payload = serde_json::json!({
-                "env": {
-                    "ANTHROPIC_BASE_URL": root_url,
-                    "ANTHROPIC_MODEL": model_id,
-                    "ANTHROPIC_AUTH_TOKEN": token,
-                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                    "DISABLE_NON_ESSENTIAL_MODEL_CALLS": "1"
-                }
+                "env": Value::Object(env)
             });
             Some((
                 "JSON · ~/.claude/settings.json",
