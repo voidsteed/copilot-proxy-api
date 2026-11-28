@@ -1,6 +1,9 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 
-import type { ChatCompletionsPayload } from "../src/services/copilot/create-chat-completions"
+import type {
+  ChatCompletionsPayload,
+  CreateChatCompletionsOptions,
+} from "../src/services/copilot/create-chat-completions"
 
 import { HTTPError } from "../src/lib/error"
 import { PromptTooLongError } from "../src/lib/prompt-too-long"
@@ -70,6 +73,72 @@ test("sets X-Initiator to user if only user present", async () => {
     fetchMock.mock.calls[0][1] as { headers: Record<string, string> }
   ).headers
   expect(headers["X-Initiator"]).toBe("user")
+})
+
+test("sets X-Initiator to agent when initiatorPolicy is agent even for user-only messages", async () => {
+  const fetchMock = mockSuccessfulFetch()
+  const payload: ChatCompletionsPayload = {
+    messages: [{ role: "user", content: "classify this action" }],
+    model: "gpt-test",
+  }
+  await createChatCompletions(payload, { initiatorPolicy: "agent" })
+  const headers = (
+    fetchMock.mock.calls[0][1] as { headers: Record<string, string> }
+  ).headers
+  expect(headers["X-Initiator"]).toBe("agent")
+})
+
+test("derives X-Initiator from messages when initiatorPolicy is from-messages or omitted", async () => {
+  const cases: Array<{
+    expected: "agent" | "user"
+    messages: ChatCompletionsPayload["messages"]
+    options?: CreateChatCompletionsOptions
+  }> = [
+    {
+      messages: [{ role: "user", content: "hi" }],
+      options: { initiatorPolicy: "from-messages" },
+      expected: "user",
+    },
+    {
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "hello" },
+      ],
+      options: { initiatorPolicy: "from-messages" },
+      expected: "agent",
+    },
+    {
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "tool", content: "result" },
+      ],
+      options: { initiatorPolicy: "from-messages" },
+      expected: "agent",
+    },
+    {
+      messages: [{ role: "user", content: "hi" }],
+      expected: "user",
+    },
+    {
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "hello" },
+      ],
+      expected: "agent",
+    },
+  ]
+
+  for (const entry of cases) {
+    const fetchMock = mockSuccessfulFetch()
+    await createChatCompletions(
+      { messages: entry.messages, model: "gpt-test" },
+      entry.options,
+    )
+    const headers = (
+      fetchMock.mock.calls[0][1] as { headers: Record<string, string> }
+    ).headers
+    expect(headers["X-Initiator"]).toBe(entry.expected)
+  }
 })
 
 test("uses max_completion_tokens for GPT-5 models", async () => {

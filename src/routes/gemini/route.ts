@@ -165,7 +165,9 @@ async function generate(c: Context) {
   if (c.req.raw.signal.aborted) abort()
   let response: Awaited<ReturnType<typeof createChatCompletions>>
   try {
-    response = await createChatCompletions(payload, controller.signal)
+    response = await createChatCompletions(payload, {
+      signal: controller.signal,
+    })
   } catch (error) {
     c.req.raw.signal.removeEventListener("abort", abort)
     throw error
