@@ -5,6 +5,7 @@ import { streamSSE, type SSEMessage } from "hono/streaming"
 
 import { awaitApproval } from "~/lib/approval"
 import { checkRateLimit } from "~/lib/rate-limit"
+import { readJsonBody } from "~/lib/request-json"
 import { setRequestLogMetadata } from "~/lib/request-log"
 import { state } from "~/lib/state"
 import { getTokenCount } from "~/lib/tokenizer"
@@ -18,7 +19,7 @@ import {
 export async function handleCompletion(c: Context) {
   await checkRateLimit(state)
 
-  let payload = await c.req.json<ChatCompletionsPayload>()
+  let payload = await readJsonBody<ChatCompletionsPayload>(c)
   consola.debug("Request payload:", JSON.stringify(payload).slice(-400))
   setRequestLogMetadata(c, {
     model: payload.model,
