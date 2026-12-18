@@ -17,6 +17,8 @@ pub const MENU_QUIT: &str = "quit";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     OpenWindow,
+    /// macOS app re-activated (Dock icon click); reopens the window if it was closed to tray.
+    DockReopen,
     ToggleGateway,
     CopyUrl,
     Refresh,
@@ -161,6 +163,43 @@ pub fn install_tray_event_handlers(
             let _ = tx.send(TrayAction::OpenWindow);
         }
     }));
+}
+
+/// winit 0.30 does not forward macOS `applicationShouldHandleReopen`, so a Dock click
+/// on an app with no open window does nothing. Observe `NSApplicationDidBecomeActiveNotification`
+/// (posted when the Dock icon activates the app) and push `DockReopen` into the action channel.
+/// The observer is registered once per process; the sender is swapped on each subscription start.
+#[cfg(target_os = "macos")]
+pub fn install_macos_dock_reopen_handler(tx: tokio::sync::mpsc::UnboundedSender<TrayAction>) {
+    use std::ptr::NonNull;
+    use std::sync::{Mutex, OnceLock};
+
+    use objc2_app_kit::NSApplicationDidBecomeActiveNotification;
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+
+    static SENDER: Mutex<Option<tokio::sync::mpsc::UnboundedSender<TrayAction>>> =
+        Mutex::new(None);
+    static OBSERVER: OnceLock<()> = OnceLock::new();
+
+    if let Ok(mut guard) = SENDER.lock() {
+        *guard = Some(tx);
+    }
+
+    OBSERVER.get_or_init(|| {
+        let block = block2::RcBlock::new(|_note: NonNull<NSNotification>| {
+            let tx = SENDER.lock().ok().and_then(|guard| guard.clone());
+            if let Some(tx) = tx {
+                let _ = tx.send(TrayAction::DockReopen);
+            }
+        });
+        let center = NSNotificationCenter::defaultCenter();
+        let name = unsafe { NSApplicationDidBecomeActiveNotification };
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        // Observer must live for the whole process; the token is intentionally never removed.
+        std::mem::forget(token);
+    });
 }
 
 fn rasterize_tray_icon(svg_bytes: &[u8]) -> Result<Icon, String> {

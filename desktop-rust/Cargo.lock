@@ -372,6 +372,7 @@ dependencies = [
  "aes-gcm",
  "arboard",
  "base64 0.22.1",
+ "block2 0.6.2",
  "dirs",
  "iced",
  "libc",

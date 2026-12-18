@@ -24,7 +24,8 @@ libc = "0.2"
 security-framework = "3.7.0"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSRunningApplication", "NSWindow", "NSAppearance"] }
-objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSUserDefaults", "NSNotification", "NSOperation"] }
+block2 = "0.6"
 
 [profile.release]
 opt-level = "z"
