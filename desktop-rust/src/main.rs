@@ -234,6 +234,8 @@ fn subscription(state: &AppState) -> Subscription<Message> {
                 move |mut output: iced::futures::channel::mpsc::Sender<TrayAction>| async move {
                     use iced::futures::SinkExt;
                     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                    #[cfg(target_os = "macos")]
+                    tray::install_macos_dock_reopen_handler(tx.clone());
                     install_tray_event_handlers(tx);
                     while let Some(action) = rx.recv().await {
                         if output.send(action).await.is_err() {
@@ -360,6 +362,14 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::Tray(action) => match action {
             TrayAction::OpenWindow => ensure_window_open(state),
+            // Dock click / app re-activation: only reopen when the window was closed to tray.
+            TrayAction::DockReopen => {
+                if state.window_id.is_none() {
+                    ensure_window_open(state)
+                } else {
+                    Task::none()
+                }
+            }
             TrayAction::ToggleGateway => {
                 if let Some(snap) = &state.snapshot {
                     let running = matches!(snap.gateway, GatewayState::Running { .. });
