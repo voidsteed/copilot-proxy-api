@@ -38,7 +38,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, windows-2022, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+    # GitHub often has no macOS runner free. When the MACOS_RUNNER repo variable
+    # names a self-hosted runner label, pushes and manual runs use it. Pull
+    # requests stay on GitHub's runners, but a PR can edit this file, so keep
+    # approval required for all external contributors.
+    runs-on: ${{ matrix.os == 'macos-15' && github.event_name != 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     timeout-minutes: 20
     defaults:
       run:
