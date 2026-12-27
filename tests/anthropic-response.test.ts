@@ -6,7 +6,10 @@ import type {
   ChatCompletionResponse,
 } from "~/services/copilot/create-chat-completions"
 
-import { type AnthropicStreamState } from "~/routes/messages/anthropic-types"
+import {
+  type AnthropicStreamEventData,
+  type AnthropicStreamState,
+} from "~/routes/messages/anthropic-types"
 import { translateToAnthropic } from "~/routes/messages/non-stream-translation"
 import {
   finishAnthropicStream,
@@ -92,8 +95,10 @@ describe("OpenAI to Anthropic Non-Streaming Response Translation", () => {
       ],
     }
 
+    // No signature: without streaming Copilot returns only one of the turn's
+    // blocks, possibly one the API rejects when replayed alone.
     expect(translateToAnthropic(response).content).toEqual([
-      { type: "thinking", thinking: "17 * 23 = 391", signature: "sig==" },
+      { type: "thinking", thinking: "17 * 23 = 391" },
       { type: "text", text: "391" },
     ])
   })
@@ -423,6 +428,31 @@ function newStreamState(): AnthropicStreamState {
   }
 }
 
+function thinkingBlockEvents(
+  index: number,
+  thinking: string,
+  signature: string,
+): Array<AnthropicStreamEventData> {
+  return [
+    {
+      type: "content_block_start",
+      index,
+      content_block: { type: "thinking", thinking: "" },
+    },
+    {
+      type: "content_block_delta",
+      index,
+      delta: { type: "thinking_delta", thinking },
+    },
+    {
+      type: "content_block_delta",
+      index,
+      delta: { type: "signature_delta", signature },
+    },
+    { type: "content_block_stop", index },
+  ]
+}
+
 describe("Copilot reasoning stream translation", () => {
   test("forwards reasoning as a thinking block before the tool call", () => {
     // Opus 5.5 can reason for minutes before a tiny tool call. Copilot
@@ -478,6 +508,23 @@ describe("Copilot reasoning stream translation", () => {
       content_block: { type: "tool_use", id: "toolu_1", name: "Bash" },
     })
     expect(events[7]).toMatchObject({ index: 1 })
+  })
+
+  test("keeps each signed reasoning block separate", () => {
+    // Copilot sends several blocks per turn. Merged, the client would keep only
+    // the last signature and the next turn would fail with a 400.
+    const streamState = newStreamState()
+    const events = [
+      opusChunk({ reasoning_text: "plan" }),
+      opusChunk({ reasoning_opaque: "sig-1" }),
+      opusChunk({ reasoning_text: "check" }),
+      opusChunk({ reasoning_opaque: "sig-2" }),
+    ].flatMap((c) => translateChunkToAnthropicEvents(c, streamState))
+
+    expect(events.slice(1)).toEqual([
+      ...thinkingBlockEvents(0, "plan", "sig-1"),
+      ...thinkingBlockEvents(1, "check", "sig-2"),
+    ])
   })
 
   test("closes the thinking block before visible text", () => {

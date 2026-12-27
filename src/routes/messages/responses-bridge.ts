@@ -19,6 +19,7 @@ import type {
 
 import { inlineSystemText } from "./non-stream-translation"
 import { translateReasoningEffort } from "./reasoning-effort"
+import { clientTools } from "./utils"
 
 interface SSEStream {
   writeSSE(event: { data: string; event: string }): Promise<void>
@@ -43,7 +44,7 @@ export function translateAnthropicMessagesToResponses(
     top_p: payload.top_p,
     reasoning: effort ? { effort } : undefined,
     stream: false,
-    tools: payload.tools?.map((tool) => ({
+    tools: clientTools(payload.tools)?.map((tool) => ({
       type: "function",
       name: tool.name,
       description: tool.description,
@@ -175,7 +176,7 @@ function translateUserMessage(
       items.push({
         type: "function_call_output",
         call_id: block.tool_use_id,
-        output: stringifyToolResult(block.content),
+        output: translateToolResult(block.content),
       })
     } else {
       messageParts.push(block)
@@ -256,10 +257,22 @@ function translateToolChoice(
   return undefined
 }
 
-function stringifyToolResult(
+// Images go as image parts; as JSON text the model would get base64.
+function translateToolResult(
   content: AnthropicToolResultBlock["content"],
-): string {
-  return typeof content === "string" ? content : JSON.stringify(content)
+): string | Array<ResponsesContentPart> {
+  // Not an array: a string, or omitted altogether.
+  if (!Array.isArray(content)) return content
+  if (!content.some((block) => block.type === "image")) {
+    return JSON.stringify(content)
+  }
+  return content.map((block) => {
+    if (block.type === "image") return translateImageBlock(block)
+    return {
+      type: "input_text",
+      text: block.type === "text" ? block.text : JSON.stringify(block),
+    }
+  })
 }
 
 function translateOutputItem(

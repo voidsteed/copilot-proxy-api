@@ -19,7 +19,7 @@ export interface AnthropicMessagesPayload {
     name?: string
   }
   thinking?: {
-    type: "enabled" | "adaptive"
+    type: "enabled" | "adaptive" | "disabled"
     budget_tokens?: number
     display?: "summarized" | "omitted"
   }
@@ -43,10 +43,20 @@ export interface AnthropicImageBlock {
   }
 }
 
+/** Tool search results name the tools they loaded. */
+export interface AnthropicToolReferenceBlock {
+  type: "tool_reference"
+  tool_name: string
+}
+
 export interface AnthropicToolResultBlock {
   type: "tool_result"
   tool_use_id: string
-  content: string
+  content:
+    | string
+    | Array<
+        AnthropicTextBlock | AnthropicImageBlock | AnthropicToolReferenceBlock
+      >
   is_error?: boolean
 }
 
@@ -124,7 +134,9 @@ export type AnthropicMessage =
 export interface AnthropicTool {
   name: string
   description?: string
-  input_schema: Record<string, unknown>
+  /** Absent on server tools such as `web_search_20250305`. */
+  input_schema?: Record<string, unknown>
+  type?: string
 }
 
 export interface AnthropicResponse {

@@ -30,8 +30,10 @@ import {
   type AnthropicMessagesPayload,
   type AnthropicStreamState,
 } from "./anthropic-types"
+import { handleNativeMessages, supportsNativeMessages } from "./native"
 import {
   preprocessAnthropicPayload,
+  translateModelName,
   translateToAnthropic,
   translateToOpenAI,
 } from "./non-stream-translation"
@@ -45,10 +47,8 @@ import {
   translateChunkToAnthropicEvents,
   translateErrorToAnthropicErrorEvent,
 } from "./stream-translation"
+import { clientTools, startPings, writePing } from "./utils"
 
-/** Heartbeat interval for SSE keepalive. Claude Code's idle timeout is 90s
- *  (CLAUDE_STREAM_IDLE_TIMEOUT_MS); 15s gives a 6× safety margin. */
-const PING_INTERVAL_MS = 15_000
 const CHAT_COMPLETIONS_ENDPOINT = "/chat/completions"
 const RESPONSES_ENDPOINT = "/responses"
 
@@ -102,6 +102,26 @@ export async function handleCompletion(c: Context) {
   // response (Claude Code reads `response.model` for display/telemetry).
   const clientModel = anthropicPayload.model
 
+  if (state.manualApprove) {
+    await awaitApproval()
+  }
+
+  const modelId = translateModelName(clientModel)
+  const nativeModel = state.models?.data.find((m) => m.id === modelId)
+  if (supportsNativeMessages(nativeModel)) {
+    setRequestLogMetadata(c, {
+      model: modelId,
+      effort: anthropicPayload.output_config?.effort,
+    })
+    const response = await handleNativeMessages(c, anthropicPayload, {
+      clientModel,
+      model: modelId,
+      requestId,
+    })
+    if (response) return response
+  }
+  rejectServerToolRequest(anthropicPayload)
+
   // Async preprocessing: PDF document block extraction, etc.
   const preprocessed = await preprocessAnthropicPayload(anthropicPayload)
   const openAIPayload = translateToOpenAI(preprocessed)
@@ -124,6 +144,20 @@ export async function handleCompletion(c: Context) {
     clientModel,
     requestId,
   })
+}
+
+// A request made only of server tools (Claude Code's web search) would otherwise
+// come back with a made-up answer instead of an error.
+function rejectServerToolRequest(payload: AnthropicMessagesPayload): void {
+  if (!payload.tools?.length || clientTools(payload.tools)?.length) return
+  const message = `The ${payload.tools[0].name} server tool isn't available through this proxy`
+  throw new HTTPError(
+    message,
+    Response.json(
+      { type: "error", error: { type: "invalid_request_error", message } },
+      { status: 400 },
+    ),
+  )
 }
 
 async function handleChatCompletions(
@@ -160,10 +194,6 @@ async function handleChatCompletions(
     )
   }
 
-  if (state.manualApprove) {
-    await awaitApproval()
-  }
-
   if (fittedPayload.stream) {
     consola.debug(`[${options.requestId}] Streaming response from Copilot`)
     return handleStreamingChatCompletion(
@@ -185,10 +215,6 @@ async function handleResponsesMessages(
   payload: AnthropicMessagesPayload,
   options: ResponsesFlowOptions,
 ) {
-  if (state.manualApprove) {
-    await awaitApproval()
-  }
-
   const responsesPayload = translateAnthropicMessagesToResponses(
     payload,
     options.model,
@@ -307,21 +333,6 @@ function handleStreamingChatCompletion(
     } finally {
       stopPings()
     }
-  })
-}
-
-function startPings(stream: SSEStream): () => void {
-  const pingTimer = setInterval(() => {
-    void writePing(stream).catch(() => {})
-  }, PING_INTERVAL_MS)
-
-  return () => clearInterval(pingTimer)
-}
-
-async function writePing(stream: SSEStream): Promise<void> {
-  await stream.writeSSE({
-    event: "ping",
-    data: JSON.stringify({ type: "ping" }),
   })
 }
 

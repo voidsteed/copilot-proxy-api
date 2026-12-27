@@ -7,7 +7,11 @@ import type {
 } from "~/services/copilot/create-chat-completions"
 import type { Model } from "~/services/copilot/get-models"
 
-import { getKnownModelPromptLimit } from "./model-limits"
+import {
+  getKnownModelPromptLimit,
+  getModelContextLimit,
+  ONE_M_CONTEXT_TOKENS,
+} from "./model-limits"
 import {
   type ConversationTurnGroup,
   HISTORY_OMITTED_USER_MESSAGE,
@@ -31,6 +35,9 @@ const PRUNE_MINIMUM_BYTES = 50_000
 const TOOL_OUTPUT_HARD_CAP = 100_000
 const CHARS_PER_TOKEN_ESTIMATE = 3.5
 const TOKEN_RESERVE = 8_000
+// Anthropic's per-request image limits, by context window.
+const CLAUDE_MAX_IMAGES = 100
+const CLAUDE_1M_MAX_IMAGES = 600
 
 const PRUNED_PLACEHOLDER = "[content pruned — tool output was too old]"
 const TOOL_TRUNCATED_SUFFIX = "\n\n[…tool output truncated to fit context]"
@@ -139,12 +146,45 @@ function stripExcessOldImages(
   return { messages: next, stripped }
 }
 
+// Claude binds each thinking signature to every message before it, so reasoning
+// that follows a rewritten message is rejected upstream. Claude only: Gemini
+// requires its signatures back.
+function dropReasoningAfterRewrite(
+  original: ChatCompletionsPayload,
+  next: ChatCompletionsPayload,
+): ChatCompletionsPayload {
+  if (!next.model.startsWith("claude-")) return next
+  const firstRewrite = next.messages.findIndex(
+    (msg, index) => msg !== original.messages[index],
+  )
+  if (firstRewrite === -1) return next
+
+  const messages = next.messages.map((msg, index) => {
+    if (index < firstRewrite || !msg.reasoning_opaque) return msg
+    const { reasoning_opaque: _opaque, reasoning_text: _text, ...rest } = msg
+    return rest
+  })
+  return { ...next, messages }
+}
+
+// Copilot advertises 5 images for Claude models but doesn't enforce it.
+function getMaxPromptImages(model: Model): number | undefined {
+  const advertised = model.capabilities.limits.vision?.max_prompt_images
+  if (!advertised || !model.id.startsWith("claude-")) return advertised
+
+  const context = getModelContextLimit(model.id, model.capabilities.limits)
+  return Math.max(
+    advertised,
+    context >= ONE_M_CONTEXT_TOKENS ? CLAUDE_1M_MAX_IMAGES : CLAUDE_MAX_IMAGES,
+  )
+}
+
 function enforceVisionImageLimits(
   payload: ChatCompletionsPayload,
   model: Model,
 ): ChatCompletionsPayload {
   const vision = model.capabilities.limits.vision
-  const maxImages = vision?.max_prompt_images
+  const maxImages = getMaxPromptImages(model)
   const maxImageBytes = vision?.max_prompt_image_size
   const hasLimit =
     (maxImages !== undefined && maxImages > 0)
@@ -159,6 +199,9 @@ function enforceVisionImageLimits(
     messages = result.messages
     oversized = result.stripped
   }
+  // Oversized images are replaced the same way in every request. Count-based
+  // omission moves as images arrive, so it alone rewrites earlier history.
+  const sizeBounded = messages
   if (maxImages !== undefined && maxImages > 0) {
     const result = stripExcessOldImages(messages, maxImages)
     messages = result.messages
@@ -169,7 +212,10 @@ function enforceVisionImageLimits(
   consola.warn(
     `Vision limits (${model.id}): omitted ${excess} oldest and ${oversized} oversized image(s) to stay within Copilot limits`,
   )
-  return { ...payload, messages }
+  return dropReasoningAfterRewrite(
+    { ...payload, messages: sizeBounded },
+    { ...payload, messages },
+  )
 }
 
 function hasVisionImages(payload: ChatCompletionsPayload): boolean {
@@ -208,13 +254,13 @@ export function prepareChatCompletionsWireRequest(
     }
   }
 
-  const fitted = fitPayload(
+  const fitted = dropReasoningAfterRewrite(
     bounded,
-    {
-      kind: "wire",
-      wireCeiling: MAX_PAYLOAD_BYTES,
-    },
-    initialUtf8Bytes,
+    fitPayload(
+      bounded,
+      { kind: "wire", wireCeiling: MAX_PAYLOAD_BYTES },
+      initialUtf8Bytes,
+    ),
   )
   const body = JSON.stringify(fitted)
   const utf8Bytes = Buffer.byteLength(body, "utf8")
@@ -241,16 +287,19 @@ export function fitContext(
         wireCeiling: MAX_PAYLOAD_BYTES,
       }
     : { kind: "wire", wireCeiling: MAX_PAYLOAD_BYTES }
-  return fitPayload(bounded, policy)
+  return dropReasoningAfterRewrite(bounded, fitPayload(bounded, policy))
 }
 
 export function fitUnknownModelContext(
   payload: ChatCompletionsPayload,
 ): ChatCompletionsPayload {
-  return fitPayload(payload, {
-    kind: "wire",
-    wireCeiling: UNKNOWN_MODEL_PAYLOAD_BYTES,
-  })
+  return dropReasoningAfterRewrite(
+    payload,
+    fitPayload(payload, {
+      kind: "wire",
+      wireCeiling: UNKNOWN_MODEL_PAYLOAD_BYTES,
+    }),
+  )
 }
 
 export function isPayloadOverUnknownModelCeiling(

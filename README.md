@@ -106,6 +106,8 @@ This project is a fork of [copilot-api](https://github.com/ericc-ch/copilot-api)
 
 This proxy is tuned for [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) interop. The Anthropic Messages API surface is implemented to the extent Claude Code actually exercises it; **server-side / billing-side Anthropic features that Copilot does not provide are deliberately not faked**.
 
+Claude models that Copilot serves on its own Anthropic endpoint (`/v1/messages`) are forwarded there, so thinking blocks and their signatures, deferred tools and `anthropic-beta` features pass through unchanged. The proxy only removes what Claude is sure to reject (unsigned thinking, empty text, a trailing assistant prefill) and retries without anything Copilot names as unsupported. Set `COPILOT_PROXY_NATIVE_CLAUDE=0` to translate to chat completions instead. Other models, and requests the endpoint rejects for their shape, are translated, and the gaps marked *translated only* apply to them.
+
 What works:
 
 - `/v1/messages` (streaming and non-streaming) with text, image, tool_use, tool_result, and `document` (PDF) blocks.
@@ -122,9 +124,9 @@ What works:
 
 Known gaps (these reflect Copilot's actual capabilities — they are not bugs to file):
 
-- **Hard 2.5 MiB payload ceiling.** The Copilot gateway/backend has an empirically determined hard cliff at exactly 2,621,440 bytes for `claude-opus-4.6-1m`, regardless of the model's claimed 1 M token window. The proxy applies an OpenCode-style context-management pass (prune old tool outputs → strip old base64 images → drop oldest messages) and a 2,500,000-byte backstop before sending. Effective ceiling is ~500 K tokens.
-- **No real prompt cache writes.** Copilot's API exposes a `prompt_tokens_details.cached_tokens` counter that the proxy maps to `cache_read_input_tokens`. There is no `cache_creation_input_tokens` because Copilot doesn't write caches on our behalf. The proxy strips client-supplied `cache_control` markers via translation.
-- **No `thinking` blocks in responses.** Copilot doesn't expose extended thinking. Inbound `thinking` blocks from the assistant turn history are dropped on the request side rather than promoted to text (which would corrupt turn semantics).
+- **Hard 2.5 MiB payload ceiling** (*translated only*). The Copilot gateway/backend has an empirically determined hard cliff at exactly 2,621,440 bytes for `claude-opus-4.6-1m`, regardless of the model's claimed 1 M token window. The proxy applies an OpenCode-style context-management pass (prune old tool outputs → strip old base64 images → drop oldest messages) and a 2,500,000-byte backstop before sending. Effective ceiling is ~500 K tokens.
+- **No real prompt cache writes** (*translated only*). Copilot's chat API exposes a `prompt_tokens_details.cached_tokens` counter that the proxy maps to `cache_read_input_tokens`. There is no `cache_creation_input_tokens` because Copilot doesn't write caches on our behalf. The proxy strips client-supplied `cache_control` markers via translation.
+- **Limited `thinking` replay** (*translated only*). Copilot's chat API accepts only the first signed thinking block of a reply back, so the others are dropped from history rather than promoted to text (which would corrupt turn semantics).
 - **No server tools.** `computer_use`, `web_search`, `code_execution`, `text_editor`, `bash`, and other Anthropic-hosted tools are not implemented — Copilot has no equivalents.
 - **No Files API, Batches API, `mcp_servers` field, organization headers.** Claude Code does not depend on these for the proxy use case.
 - **No image-only PDFs.** PDF support is text-only via `pdf-parse`. Visual-only PDFs (scans, image-only diagrams) lose their content. For larger / image-heavy PDFs, Claude Code already pre-extracts to images on its side before sending.

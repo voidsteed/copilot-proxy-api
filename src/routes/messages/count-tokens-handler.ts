@@ -8,7 +8,17 @@ import { state } from "~/lib/state"
 import { getTokenCount } from "~/lib/tokenizer"
 
 import { type AnthropicMessagesPayload } from "./anthropic-types"
-import { translateToOpenAI } from "./non-stream-translation"
+import { countNativeTokens, supportsNativeMessages } from "./native"
+import { translateModelName, translateToOpenAI } from "./non-stream-translation"
+
+/** Claude's own count when it serves the model natively, otherwise null. */
+async function countWithClaude(c: Context, payload: AnthropicMessagesPayload) {
+  const modelId = translateModelName(payload.model)
+  const model = state.models?.data.find((m) => m.id === modelId)
+  if (!supportsNativeMessages(model)) return null
+  setRequestLogMetadata(c, { model: modelId })
+  return await countNativeTokens(c, payload, modelId)
+}
 
 /**
  * Handles token counting for Anthropic messages
@@ -18,6 +28,9 @@ export async function handleCountTokens(c: Context) {
     const anthropicBeta = c.req.header("anthropic-beta")
 
     const anthropicPayload = await readJsonBody<AnthropicMessagesPayload>(c)
+
+    const tokens = await countWithClaude(c, anthropicPayload)
+    if (tokens !== null) return c.json({ input_tokens: tokens })
 
     const openAIPayload = translateToOpenAI(anthropicPayload)
     setRequestLogMetadata(c, { model: openAIPayload.model })

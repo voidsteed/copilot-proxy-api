@@ -392,3 +392,102 @@ describe("context manager edge cases", () => {
     ])
   })
 })
+
+const visionModel = (id: string, contextTokens: number): Model => ({
+  id,
+  name: id,
+  vendor: "test",
+  object: "model",
+  version: "1",
+  preview: false,
+  model_picker_enabled: true,
+  capabilities: {
+    family: id,
+    type: "chat",
+    object: "model_capabilities",
+    tokenizer: "o200k_base",
+    limits: {
+      max_context_window_tokens: contextTokens,
+      vision: { max_prompt_images: 5, max_prompt_image_size: 3_145_728 },
+    },
+    supports: { vision: true },
+  },
+})
+const image: ContentPart = {
+  type: "image_url",
+  image_url: { url: "data:image/png;base64,AAAA" },
+}
+const reasoned = (content: string): Message => ({
+  role: "assistant",
+  content,
+  reasoning_text: "think",
+  reasoning_opaque: "sig",
+})
+const send = (model: Model, images: number) => {
+  const { messages } = prepareChatCompletionsWireRequest(
+    {
+      model: model.id,
+      messages: [
+        { role: "user", content: "start" },
+        reasoned("before the images"),
+        ...Array.from(
+          { length: images },
+          (): Message => ({ role: "user", content: [image] }),
+        ),
+        reasoned("after the images"),
+      ],
+    },
+    model,
+  ).payload
+  return {
+    images: messages.filter((msg) => Array.isArray(msg.content)).length,
+    signed: messages
+      .filter((msg) => msg.reasoning_opaque)
+      .map((msg) => msg.content),
+  }
+}
+
+describe("replayed reasoning and history rewrites", () => {
+  const bothSigned = ["before the images", "after the images"]
+
+  test("keeps images up to Claude's real limit, not the advertised 5", () => {
+    expect(send(visionModel("claude-test", 200_000), 100)).toEqual({
+      images: 100,
+      signed: bothSigned,
+    })
+    expect(send(visionModel("claude-test", 1_000_000), 101)).toEqual({
+      images: 101,
+      signed: bothSigned,
+    })
+  })
+
+  test("drops reasoning that follows an omitted image", () => {
+    // Claude rejects a signature once anything before it has changed.
+    expect(send(visionModel("claude-test", 200_000), 101)).toEqual({
+      images: 100,
+      signed: ["before the images"],
+    })
+  })
+
+  test("keeps Gemini thought signatures, which it requires back", () => {
+    expect(send(visionModel("gemini-test", 1_000_000), 8)).toEqual({
+      images: 5,
+      signed: bothSigned,
+    })
+  })
+
+  test("drops replayed reasoning when old turns are dropped", () => {
+    const fitted = fitUnknownModelContext({
+      model: "claude-test",
+      messages: [
+        { role: "user", content: "x".repeat(1_000_000) },
+        reasoned("y".repeat(1_000_000)),
+        { role: "user", content: "latest" },
+      ],
+    })
+
+    expect(fitted.messages.at(-1)?.content).toBe("latest")
+    expect(fitted.messages.map((msg) => msg.role)).toContain("assistant")
+    expect(fitted.messages.some((msg) => msg.reasoning_opaque)).toBe(false)
+  })
+})

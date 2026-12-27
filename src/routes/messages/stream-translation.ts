@@ -43,10 +43,14 @@ function openThinkingBlock(
 }
 
 /**
- * Copilot streams Claude's reasoning as `reasoning_text` deltas, then a single
- * `reasoning_opaque` signature. Forward them as an Anthropic thinking block:
- * on long high-effort turns this is the only output for minutes, and without
- * it Claude Code sees a silent stream (pings don't count as progress).
+ * Copilot streams Claude's reasoning as `reasoning_text` deltas, then a
+ * `reasoning_opaque` signature that ends the block. Forward each as its own
+ * Anthropic thinking block: on long high-effort turns this is the only output
+ * for minutes, and without it Claude Code sees a silent stream (pings don't
+ * count as progress).
+ *
+ * A turn can carry several blocks. Merged into one, the client keeps only the
+ * last signature, which the API then rejects on the next turn.
  */
 function translateReasoningDelta(
   delta: ChatCompletionChunk["choices"][number]["delta"],
@@ -69,6 +73,7 @@ function translateReasoningDelta(
       index: state.contentBlockIndex,
       delta: { type: "signature_delta", signature: delta.reasoning_opaque },
     })
+    closeOpenBlock(state, events)
   }
 }
 

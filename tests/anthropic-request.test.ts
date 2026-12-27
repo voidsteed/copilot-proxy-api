@@ -182,7 +182,48 @@ describe("Anthropic to OpenAI translation logic", () => {
     expect(openAIPayload.messages[1].content).toBe("hook context")
     expect(openAIPayload.messages[2].content).toBeNull()
   })
+
+  test("drops Claude Code's billing header from the system prompt", () => {
+    // Its cc_version changes with the client, and Claude rejects earlier
+    // thinking once the system prompt differs.
+    const header = {
+      type: "text" as const,
+      text: "x-anthropic-billing-header: cc_version=2.1.357.424; cc_entrypoint=cli;",
+    }
+    const systemOf = (system: Array<typeof header>) =>
+      translateToOpenAI({
+        model: "claude-opus-5.5",
+        system,
+        messages: [{ role: "user", content: "hi" }],
+        max_tokens: 100,
+      }).messages.filter((message) => message.role === "system")
+
+    expect(
+      systemOf([header, { type: "text", text: "You are Claude Code." }]),
+    ).toEqual([{ role: "system", content: "You are Claude Code." }])
+    expect(systemOf([header])).toEqual([])
+  })
 })
+
+/** The assistant message sent for a turn with two thinking blocks. */
+function replayTwoBlocks(firstSignature?: string) {
+  return translateToOpenAI({
+    model: "claude-opus-5.5",
+    messages: [
+      { role: "user", content: "hi" },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "plan", signature: firstSignature },
+          { type: "thinking", thinking: "check", signature: "sig-2" },
+          { type: "text", text: "hello" },
+        ],
+      },
+      { role: "user", content: "again" },
+    ],
+    max_tokens: 100,
+  }).messages[1]
+}
 
 describe("Prior reasoning round-trip", () => {
   test("sends signed prior thinking back as reasoning_text/reasoning_opaque", () => {
@@ -235,6 +276,18 @@ describe("Prior reasoning round-trip", () => {
       reasoning_opaque: "sig-from-copilot",
     })
     expect(assistantMessage?.tool_calls?.[0].function.name).toBe("get_weather")
+  })
+
+  test("replays only the first of several thinking blocks", () => {
+    // Copilot takes one block per turn back, and a later block's signature is
+    // rejected without the ones before it.
+    expect(replayTwoBlocks("sig-1")).toEqual({
+      role: "assistant",
+      content: "hello",
+      reasoning_text: "plan",
+      reasoning_opaque: "sig-1",
+    })
+    expect(replayTwoBlocks()).toEqual({ role: "assistant", content: "hello" })
   })
 
   test("never replays unsigned thinking or puts it in visible content", () => {

@@ -28,7 +28,7 @@ import {
   type AnthropicUserMessage,
 } from "./anthropic-types"
 import { translateReasoningEffort } from "./reasoning-effort"
-import { mapOpenAIStopReasonToAnthropic } from "./utils"
+import { clientTools, mapOpenAIStopReasonToAnthropic } from "./utils"
 
 // Payload translation
 
@@ -293,7 +293,7 @@ function pickMatchingCopilotModel(
   return best.id
 }
 
-function translateModelName(model: string): string {
+export function translateModelName(model: string): string {
   // Claude Code uses Anthropic model IDs (e.g. claude-opus-4-5-20251101);
   // Copilot uses version-only names (e.g. claude-opus-4.7). Preserve the
   // version Claude Code requested instead of upgrading a family to latest.
@@ -384,6 +384,11 @@ export function inlineSystemText(message: AnthropicSystemMessage): string {
   return message.content.map((block) => block.text).join("\n\n")
 }
 
+// Claude Code puts this attribution line first in the system prompt. All of it
+// goes: its values change with the client version, and Claude rejects earlier
+// thinking once the system prompt differs.
+const BILLING_HEADER = /^x-anthropic-billing-header:.*\n*/i
+
 // Reserved keywords that GitHub Copilot API blocks in system prompts
 // These will be completely removed from system prompts (case-insensitive)
 const RESERVED_KEYWORD_PATTERNS = [
@@ -393,7 +398,7 @@ const RESERVED_KEYWORD_PATTERNS = [
 ]
 
 function sanitizeSystemPrompt(text: string): string {
-  let sanitized = text
+  let sanitized = text.replace(BILLING_HEADER, "")
   for (const pattern of RESERVED_KEYWORD_PATTERNS) {
     sanitized = sanitized.replaceAll(pattern, "")
   }
@@ -407,12 +412,12 @@ function handleSystemPrompt(
     return []
   }
 
-  if (typeof system === "string") {
-    return [{ role: "system", content: sanitizeSystemPrompt(system) }]
-  } else {
-    const systemText = system.map((block) => block.text).join("\n\n")
-    return [{ role: "system", content: sanitizeSystemPrompt(systemText) }]
-  }
+  const text =
+    typeof system === "string" ? system : (
+      system.map((block) => block.text).join("\n\n")
+    )
+  const content = sanitizeSystemPrompt(text)
+  return content ? [{ role: "system", content }] : []
 }
 
 function handleUserMessage(message: AnthropicUserMessage): Array<Message> {
@@ -432,7 +437,7 @@ function handleUserMessage(message: AnthropicUserMessage): Array<Message> {
       newMessages.push({
         role: "tool",
         tool_call_id: block.tool_use_id,
-        content: mapContent(block.content),
+        content: mapContent(nameToolReferences(block.content)),
       })
     }
 
@@ -450,6 +455,19 @@ function handleUserMessage(message: AnthropicUserMessage): Array<Message> {
   }
 
   return newMessages
+}
+
+// Copilot has no tool references, so spell out what tool search loaded.
+function nameToolReferences(
+  content: AnthropicToolResultBlock["content"],
+): string | Array<AnthropicUserContentBlock> {
+  // Not an array: a string, or omitted altogether.
+  if (!Array.isArray(content)) return content
+  return content.map((block) =>
+    block.type === "tool_reference" ?
+      { type: "text", text: `Loaded tool: ${block.tool_name}` }
+    : block,
+  )
 }
 
 function handleAssistantMessage(
@@ -507,25 +525,22 @@ function handleAssistantMessage(
  * it makes Opus re-derive its plan from scratch on every tool-use turn: on
  * captured Opus 5.5 xhigh turns that was 3-10x more output tokens.
  *
- * Only signed blocks are replayed, so reasoning that didn't come from Copilot
- * (or a stripped block) is never presented to the model as its own.
+ * Only a turn's first block is replayed. Copilot takes one block per turn back,
+ * and a later block's signature requires the ones before it ("the thinking
+ * block that preceded this one is missing"). Leaving the later ones out is
+ * accepted. An unsigned block is never presented to the model as its own.
  */
 function getPriorReasoning(
   content: Array<AnthropicAssistantContentBlock>,
 ): Pick<Message, "reasoning_opaque" | "reasoning_text"> {
-  const signed = content.filter(
-    (block): block is AnthropicThinkingBlock =>
-      block.type === "thinking" && Boolean(block.signature),
+  const first = content.find(
+    (block): block is AnthropicThinkingBlock => block.type === "thinking",
   )
-  if (signed.length === 0) return {}
+  if (!first?.signature) return {}
 
-  const text = signed
-    .map((block) => block.thinking)
-    .filter(Boolean)
-    .join("\n\n")
   return {
-    ...(text && { reasoning_text: text }),
-    reasoning_opaque: signed[0].signature,
+    ...(first.thinking && { reasoning_text: first.thinking }),
+    reasoning_opaque: first.signature,
   }
 }
 
@@ -577,10 +592,11 @@ function mapContent(
 function translateAnthropicToolsToOpenAI(
   anthropicTools: Array<AnthropicTool> | undefined,
 ): Array<Tool> | undefined {
-  if (!anthropicTools) {
+  const tools = clientTools(anthropicTools)
+  if (!tools?.length) {
     return undefined
   }
-  return anthropicTools.map((tool) => ({
+  return tools.map((tool) => ({
     type: "function",
     function: {
       name: tool.name,
@@ -599,7 +615,7 @@ function translateAnthropicToolsToOpenAI(
 function translateAnthropicThinkingToOpenAI(
   thinking: AnthropicMessagesPayload["thinking"],
 ): ChatCompletionsPayload["thinking"] {
-  if (!thinking) return undefined
+  if (!thinking || thinking.type === "disabled") return undefined
   // Copilot only supports 'enabled' | 'disabled' — map 'adaptive' to 'enabled'
   return { type: "enabled" }
 }
@@ -690,17 +706,16 @@ export function translateToAnthropic(
   }
 }
 
+/**
+ * Without streaming, Copilot returns just one of a turn's thinking blocks, and
+ * it may be a later one that can't be replayed alone. `reasoning_opaque` is
+ * therefore not forwarded, so the client has no signature to send back.
+ */
 function getAnthropicThinkingBlocks(
   message: ChatCompletionResponse["choices"][number]["message"],
 ): Array<AnthropicThinkingBlock> {
-  if (!message.reasoning_text && !message.reasoning_opaque) return []
-  return [
-    {
-      type: "thinking",
-      thinking: message.reasoning_text ?? "",
-      ...(message.reasoning_opaque && { signature: message.reasoning_opaque }),
-    },
-  ]
+  if (!message.reasoning_text) return []
+  return [{ type: "thinking", thinking: message.reasoning_text }]
 }
 
 function getAnthropicTextBlocks(
