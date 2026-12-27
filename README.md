@@ -106,7 +106,7 @@ This project is a fork of [copilot-api](https://github.com/ericc-ch/copilot-api)
 
 This proxy is tuned for [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) interop. The Anthropic Messages API surface is implemented to the extent Claude Code actually exercises it; **server-side / billing-side Anthropic features that Copilot does not provide are deliberately not faked**.
 
-Claude models that Copilot serves on its own Anthropic endpoint (`/v1/messages`) are forwarded there, so thinking blocks and their signatures, deferred tools and `anthropic-beta` features pass through unchanged. The proxy only removes what Claude is sure to reject (unsigned thinking, empty text, a trailing assistant prefill) and retries without anything Copilot names as unsupported. Set `COPILOT_PROXY_NATIVE_CLAUDE=0` to translate to chat completions instead. Other models, and requests the endpoint rejects for their shape, are translated, and the gaps marked *translated only* apply to them.
+Claude models that Copilot serves on its own Anthropic endpoint (`/v1/messages`) are forwarded there, so thinking blocks and their signatures, deferred tools and `anthropic-beta` features pass through unchanged. The proxy only removes what Claude is sure to reject (unsigned thinking, empty text, a trailing assistant prefill) and retries without anything Copilot names as unsupported, leaving it out of later requests too. Set `COPILOT_PROXY_NATIVE_CLAUDE=0` to translate to chat completions instead. Other models, and requests the endpoint rejects for their shape, are translated, and the gaps marked *translated only* apply to them.
 
 What works:
 

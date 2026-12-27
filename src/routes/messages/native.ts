@@ -9,6 +9,7 @@ import type { Context } from "hono"
 import consola from "consola"
 import { events } from "fetch-event-stream"
 import { streamSSE, type SSEStreamingApi } from "hono/streaming"
+import { createHash } from "node:crypto"
 
 import type { Model } from "~/services/copilot/get-models"
 
@@ -27,6 +28,14 @@ import { translateReasoningEffort } from "./reasoning-effort"
 import { startPings } from "./utils"
 
 const MAX_REPAIRS = 4
+
+/** What one endpoint and model have refused. */
+interface Refusals {
+  messages: Set<string>
+  thinking: Set<string>
+}
+
+const refusals = new Map<string, Refusals>()
 
 interface Block {
   type: string
@@ -229,22 +238,48 @@ async function send(request: NativeRequest): Promise<Response> {
 /** Send, removing whatever Copilot says it can't accept: it can lag behind the
  *  newest client, and that shouldn't fail every request. */
 async function sendNative(request: NativeRequest): Promise<Response> {
-  let attempt = request
+  let attempt = withoutRefused(request)
   let response = await send(attempt)
   for (let repair = 0; repair < MAX_REPAIRS; repair++) {
     if (response.status !== 400) break
     const message = errorMessage(await response.clone().text())
-    const next = {
-      ...attempt,
-      body: structuredClone(attempt.body),
-      headers: { ...attempt.headers },
-    }
-    if (!removeRejected(next, message)) break
+    const next = copyRequest(attempt)
+    if (!repairRejected(next, message)) break
     consola.warn(`Retrying without what Copilot rejected: ${message}`)
     attempt = next
     response = await send(attempt)
   }
   return response
+}
+
+function copyRequest(request: NativeRequest): NativeRequest {
+  return {
+    ...request,
+    body: structuredClone(request.body),
+    headers: { ...request.headers },
+  }
+}
+
+function refusalsFor({ path, body }: NativeRequest): Refusals {
+  const scope = `${path} ${body.model}`
+  const known = refusals.get(scope) ?? {
+    messages: new Set<string>(),
+    thinking: new Set<string>(),
+  }
+  refusals.set(scope, known)
+  return known
+}
+
+/** Clients send their history again on every turn. Leaving out what was already
+ *  refused makes it cost one failed request instead of one per turn. */
+function withoutRefused(request: NativeRequest): NativeRequest {
+  const { messages, thinking } = refusalsFor(request)
+  if (messages.size === 0 && thinking.size === 0) return request
+
+  const copy = copyRequest(request)
+  for (const message of messages) removeUnsupported(copy, message)
+  if (thinking.size > 0) dropThinking(copy.body, (hash) => thinking.has(hash))
+  return copy
 }
 
 function errorMessage(errorText: string): string {
@@ -257,7 +292,37 @@ function errorMessage(errorText: string): string {
   }
 }
 
-function removeRejected(
+/** Removes what a rejection names, and remembers it. */
+function repairRejected(request: NativeRequest, message: string): boolean {
+  const known = refusalsFor(request)
+  if (removeUnsupported(request, message)) {
+    known.messages.add(message)
+    return true
+  }
+
+  // A signature from another model or provider can never be replayed. Edited
+  // history ("bound to a different conversation") is left to the client, which
+  // removes the stale blocks from its transcript for good.
+  if (
+    message.includes("Invalid `signature` in `thinking` block")
+    && !message.includes("different conversation")
+  ) {
+    const dropped = dropThinking(request.body)
+    // All of them stay out: later replies were written without them.
+    for (const hash of dropped) known.thinking.add(hash)
+    return dropped.length > 0
+  }
+
+  // With thinking "enabled", a tool turn must start with a thinking block, which
+  // dropped blocks can leave out.
+  if (message.includes("Expected `thinking` or `redacted_thinking`")) {
+    return deleteField(request.body, ["thinking"])
+  }
+  return false
+}
+
+/** Removes a field, server tool or beta the endpoint doesn't support. */
+function removeUnsupported(
   { body, headers }: NativeRequest,
   message: string,
 ): boolean {
@@ -271,24 +336,7 @@ function removeRejected(
     /^Unexpected value\(s\) (.+) for the `anthropic-beta` header/.exec(
       message,
     )?.[1]
-  if (betas) return dropBetas(headers, betas)
-
-  // A signature from another model or provider can never be replayed. Edited
-  // history ("bound to a different conversation") is left to the client, which
-  // removes the stale blocks from its transcript for good.
-  if (
-    message.includes("Invalid `signature` in `thinking` block")
-    && !message.includes("different conversation")
-  ) {
-    return dropThinking(body)
-  }
-
-  // With thinking "enabled", a tool turn must start with a thinking block, which
-  // dropped blocks can leave out.
-  if (message.includes("Expected `thinking` or `redacted_thinking`")) {
-    return deleteField(body, ["thinking"])
-  }
-  return false
+  return betas ? dropBetas(headers, betas) : false
 }
 
 /** Delete the field an API error path points at. Paths can name union tags that
@@ -334,19 +382,29 @@ function dropBetas(headers: Record<string, string>, listed: string): boolean {
   return true
 }
 
-function dropThinking(body: NativeBody): boolean {
-  let dropped = false
+/** Removes the thinking blocks `unwanted` picks and returns their hashes. */
+function dropThinking(
+  body: NativeBody,
+  unwanted: (hash: string) => boolean = () => true,
+): Array<string> {
+  const dropped: Array<string> = []
   const messages = body.messages.map((message) => {
     if (!Array.isArray(message.content)) return message
-    const content = message.content.filter(
-      (block) =>
-        block.type !== "thinking" && block.type !== "redacted_thinking",
-    )
+    const content = message.content.filter((block) => {
+      if (block.type !== "thinking" && block.type !== "redacted_thinking") {
+        return true
+      }
+      const hash = createHash("sha256")
+        .update(String(block.signature ?? block.data))
+        .digest("base64")
+      if (!unwanted(hash)) return true
+      dropped.push(hash)
+      return false
+    })
     if (content.length === message.content.length) return message
-    dropped = true
     return { ...message, content }
   })
-  body.messages = cleanHistory(messages)
+  if (dropped.length > 0) body.messages = cleanHistory(messages)
   return dropped
 }
 

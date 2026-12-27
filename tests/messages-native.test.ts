@@ -272,6 +272,14 @@ describe("Claude pass-through to Copilot's Anthropic endpoint", () => {
   })
 })
 
+const signedReply = (signature: string) => ({
+  role: "assistant",
+  content: [
+    { type: "thinking", thinking: "", signature },
+    { type: "text", text: "hello" },
+  ],
+})
+
 describe("Claude pass-through when Copilot rejects a request", () => {
   test("retries without what Copilot doesn't accept yet", async () => {
     const sent = copilot(
@@ -345,6 +353,63 @@ describe("Claude pass-through when Copilot rejects a request", () => {
     expect(response.status).toBe(400)
     expect(await response.text()).toContain("bound to a different conversation")
     expect(bound).toHaveLength(1)
+  })
+
+  test("pays for a refused signature once, not on every turn", async () => {
+    const history = [
+      { role: "user", content: "hi" },
+      signedReply("translated-era"),
+      { role: "user", content: "again" },
+    ]
+    const first = copilot(
+      rejects("messages.1.content.0: Invalid `signature` in `thinking` block"),
+      reply,
+    )
+    await post({ ...hello, messages: history })
+    expect(first).toHaveLength(2)
+
+    const next = copilot(reply)
+    const later = [
+      ...history,
+      signedReply("written-after"),
+      { role: "user", content: "and again" },
+    ]
+    await post({ ...hello, messages: later })
+
+    expect(next).toHaveLength(1)
+    expect(next[0].body.messages).toEqual([
+      history[0],
+      { role: "assistant", content: [{ type: "text", text: "hello" }] },
+      history[2],
+      later[3],
+      later[4],
+    ])
+  })
+
+  test("remembers an unsupported beta or field per endpoint", async () => {
+    const request = { ...hello, temperature: 1 }
+    const beta = { "anthropic-beta": "kept-beta,refused-beta" }
+    copilot(
+      rejects(
+        "Unexpected value(s) `refused-beta` for the `anthropic-beta` header",
+      ),
+      reply,
+    )
+    await post(request, beta)
+
+    const again = copilot(reply)
+    await post(request, beta)
+    expect(again).toHaveLength(1)
+    expect(again[0].headers["anthropic-beta"]).toBe("kept-beta")
+
+    // What counting refuses must not change real requests.
+    copilot(rejects("temperature: Extra inputs are not permitted"), () =>
+      Response.json({ input_tokens: 1 }),
+    )
+    await post(request, {}, "/v1/messages/count_tokens")
+    const after = copilot(reply)
+    await post(request)
+    expect(after[0].body.temperature).toBe(1)
   })
 
   test("translates a request the endpoint can't read", async () => {
