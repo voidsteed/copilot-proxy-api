@@ -504,6 +504,8 @@ codex -c model_provider='"openai"'
 ### Notes
 
 - GPT-6 Astra, GPT-6.1 Sol, and GPT-6.2 Sol use the Responses API; before forwarding, the proxy removes their incompatible sampling and logprob fields: `temperature`, `top_p`, `top_logprobs`, `logprobs`, and `message.output_text.logprobs` from `include`.
+- Other models' limits are learned from Copilot's rejections: an unsupported sampling parameter, image `detail` level, or image count is adjusted, retried, and remembered for that model until the proxy restarts.
+- For xAI (`grok-*`) models, which reject Codex's namespace and web search tools, the proxy flattens namespaces into plain functions, restores them in replies, and drops web search.
 - `service_tier` is ChatGPT-plan-specific. Codex may send it, but Copilot's Responses API rejects it, so the proxy strips it before forwarding.
 - Reasoning effort is checked against Copilot's advertised levels when available. Unsupported values return a 400 `unsupported_parameter` error; unknown capabilities are forwarded unchanged.
 - Codex model-catalog refreshes keep Codex's bundled metadata and instructions. Requests with Codex's `client_version` query receive its native empty-catalog shape; ordinary `GET /v1/models` requests still return the full OpenAI-compatible model list.

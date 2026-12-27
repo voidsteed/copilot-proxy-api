@@ -9,7 +9,8 @@ const ENCRYPTED_OUTPUT_ERROR =
   "Encrypted function output content could not be decrypted or decoded."
 const MAX_REJECTED_ENCRYPTED_OUTPUTS = 256
 const REJECTED_ENCRYPTED_OUTPUT_TTL_MS = 30 * 60 * 1000
-const MAX_STREAM_FAILURE_INSPECTION_BYTES = 64 * 1024
+// Copilot echoes every tool definition in the events before the first output.
+const MAX_STREAM_FAILURE_INSPECTION_BYTES = 2_000_000
 const rejectedEncryptedOutputs = new Map<string, number>()
 
 export function createEncryptedOutputScope(

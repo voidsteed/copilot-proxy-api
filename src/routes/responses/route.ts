@@ -7,6 +7,14 @@ import { handleResponses } from "./handler"
 
 export const responsesRoutes = new Hono()
 
+// Codex tries a websocket first with the built-in OpenAI provider. 426 makes it
+// fall back to HTTP at once instead of retrying a 404 five times.
+responsesRoutes.get("/", (c) =>
+  c.req.header("upgrade")?.toLowerCase() === "websocket" ?
+    c.text("Upgrade Required", 426)
+  : c.notFound(),
+)
+
 responsesRoutes.post("/", async (c) => {
   try {
     return await handleResponses(c)

@@ -2,7 +2,6 @@ import consola from "consola"
 
 import type {
   ResponsesApiRequest,
-  ResponsesContentPart,
   ResponsesInputItem,
 } from "~/routes/responses/types"
 
@@ -30,9 +29,19 @@ import {
   validateResponsesCapabilities,
 } from "~/services/copilot/responses-capabilities"
 import {
+  applyModelConstraints,
+  repairRejectedPayload,
+} from "~/services/copilot/responses-constraints"
+import {
+  collectImageLocations,
+  replaceImage,
+  sanitizeInvalidOutputImages,
+} from "~/services/copilot/responses-images"
+import {
   normalizeResponsesStreamIdentity,
   restoreResponsesReplayIds,
 } from "~/services/copilot/responses-stream-identity"
+import { adaptXaiPayload } from "~/services/copilot/responses-xai"
 
 /**
  * Bytes per token for Responses payloads, used only when opt-in token-derived
@@ -52,10 +61,6 @@ import {
  */
 const CHARS_PER_TOKEN_ESTIMATE = 4.3
 const TOKEN_RESERVE = 8_000
-const IMAGE_STRIPPED_PLACEHOLDER =
-  "[image removed to stay under upstream payload limit]"
-const INVALID_OUTPUT_IMAGE_PLACEHOLDER =
-  "[image output removed because its URL is not valid for Copilot Responses]"
 const INPUT_DROPPED_PLACEHOLDER =
   "[older response input omitted to stay under context limit]"
 const INPUT_TRUNCATED_PREFIX =
@@ -91,9 +96,12 @@ export async function createResponses(
     payload.model,
     state.githubToken ?? state.copilotToken,
   )
+  const adapted = adaptXaiPayload(payload)
   const knownRejected = stripEncryptedOutputParts(
-    sanitizeResponsesPayload(
-      restoreResponsesReplayIds(payload, encryptedOutputScope),
+    applyModelConstraints(
+      sanitizeResponsesPayload(
+        restoreResponsesReplayIds(adapted.payload, encryptedOutputScope),
+      ),
     ),
     (fingerprint) =>
       isRejectedEncryptedOutput(encryptedOutputScope, fingerprint),
@@ -151,8 +159,35 @@ export async function createResponses(
   const normalized = normalizeResponsesStreamIdentity(
     response,
     encryptedOutputScope,
+    adapted.restoreItem,
   )
-  return wrapCancellableResponse(normalized, cancellation)
+  return wrapCancellableResponse(
+    await rewriteJsonOutput(normalized, adapted.restoreItem),
+    cancellation,
+  )
+}
+
+/** The stream normalizer rewrites SSE; this covers non-streaming replies. */
+async function rewriteJsonOutput(
+  response: Response,
+  rewriteItem?: (item: Record<string, unknown>) => boolean,
+): Promise<Response> {
+  const type = response.headers.get("content-type") ?? ""
+  if (!rewriteItem || !type.includes("application/json")) return response
+
+  const body = (await response.json()) as { output?: unknown }
+  if (Array.isArray(body.output)) {
+    for (const item of body.output) {
+      if (isRecord(item)) rewriteItem(item)
+    }
+  }
+  const headers = new Headers(response.headers)
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  return new Response(JSON.stringify(body), {
+    status: response.status,
+    headers,
+  })
 }
 
 interface ResponsesFetchResult {
@@ -190,6 +225,16 @@ async function fetchResponsesWithEncryptedOutputFallback(
       fallback.fingerprints,
     )
     return fetchResponsesWithEncryptedOutputFallback(context, fallback.payload)
+  }
+
+  if (initial.response.status === 400 && initial.errorBody) {
+    const repaired = repairRejectedPayload(payload, initial.errorBody)
+    if (repaired) {
+      consola.warn(
+        `Copilot rejected part of the request for ${payload.model}; retrying without it: ${initial.errorBody.slice(0, 300)}`,
+      )
+      return fetchResponsesWithEncryptedOutputFallback(context, repaired)
+    }
   }
 
   if (!initial.response.ok || !payload.stream) return initial
@@ -264,7 +309,7 @@ function fitResponsesPayload(
   let strippedCount = 0
 
   for (const location of imageLocations) {
-    current = replaceImageWithPlaceholder(current, location)
+    current = replaceImage(current, location)
     strippedCount++
     currentBodyLength = JSON.stringify(current).length
     if (currentBodyLength <= ceiling) break
@@ -357,49 +402,6 @@ function truncateStringInput(
     ...payload,
     input: INPUT_TRUNCATED_PREFIX + payload.input.slice(-tailLength),
   }
-}
-
-interface ImageLocation {
-  contentIndex: number
-  inputIndex: number
-}
-
-function collectImageLocations(
-  payload: ResponsesApiRequest,
-): Array<ImageLocation> {
-  if (typeof payload.input === "string") return []
-
-  const locations: Array<ImageLocation> = []
-  for (const [inputIndex, item] of payload.input.entries()) {
-    if (!Array.isArray(item.content)) continue
-
-    for (const [contentIndex, part] of item.content.entries()) {
-      if (part.type === "input_image") {
-        locations.push({ contentIndex, inputIndex })
-      }
-    }
-  }
-  return locations
-}
-
-function replaceImageWithPlaceholder(
-  payload: ResponsesApiRequest,
-  location: ImageLocation,
-): ResponsesApiRequest {
-  if (typeof payload.input === "string") return payload
-
-  const input = [...payload.input]
-  const item = input[location.inputIndex]
-  if (!Array.isArray(item.content)) return payload
-
-  const content = [...item.content]
-  content[location.contentIndex] = {
-    type: "input_text",
-    text: IMAGE_STRIPPED_PLACEHOLDER,
-  }
-
-  input[location.inputIndex] = { ...item, content }
-  return { ...payload, input }
 }
 
 /**
@@ -731,6 +733,19 @@ function normalizeToolDescriptions(
   return sanitized
 }
 
+// Hosted tools such as web_search reject a description.
+const DESCRIBED_TOOL_TYPES = new Set(["custom", "function", "namespace"])
+
+function needsDescription(
+  tool: NonNullable<ResponsesApiRequest["tools"]>[number],
+): boolean {
+  const type = tool.type as string | undefined
+  return (
+    (type === undefined || DESCRIBED_TOOL_TYPES.has(type))
+    && !isNonBlankString(tool.description)
+  )
+}
+
 function normalizeToolList(
   tools: ResponsesApiRequest["tools"],
   descriptionRequired = false,
@@ -739,7 +754,7 @@ function normalizeToolList(
     !Array.isArray(tools)
     || !tools.some(
       (tool) =>
-        (descriptionRequired && !isNonBlankString(tool.description))
+        (descriptionRequired && needsDescription(tool))
         || (tool.description !== undefined
           && !isNonBlankString(tool.description))
         || (tool.function?.description !== undefined
@@ -751,7 +766,7 @@ function normalizeToolList(
 
   return tools.map((tool) => {
     const sanitizedTool = { ...tool }
-    if (descriptionRequired && !isNonBlankString(sanitizedTool.description)) {
+    if (descriptionRequired && needsDescription(sanitizedTool)) {
       const nestedDescription = sanitizedTool.function?.description
       let name: string | undefined
       if (isNonBlankString(sanitizedTool.name)) {
@@ -784,88 +799,6 @@ function isNonBlankString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
 }
 
-function sanitizeInvalidOutputImages(
-  payload: ResponsesApiRequest,
-): ResponsesApiRequest {
-  if (typeof payload.input === "string") return payload
-
-  let input: Array<ResponsesInputItem> | undefined
-  for (const [index, item] of payload.input.entries()) {
-    if (!Array.isArray(item.output)) continue
-
-    const sanitizedOutput = sanitizeOutputParts(item.output)
-    if (sanitizedOutput === item.output) continue
-
-    input ??= [...payload.input]
-    input[index] = { ...item, output: sanitizedOutput }
-  }
-
-  return input ? { ...payload, input } : payload
-}
-
-function sanitizeOutputParts(
-  output: NonNullable<ResponsesInputItem["output"]>,
-): ResponsesInputItem["output"] {
-  if (typeof output === "string") return output
-
-  const sanitizedOutput = output.map((part) => sanitizeOutputPart(part))
-  const changed = sanitizedOutput.some((part, index) => part !== output[index])
-
-  return changed ? sanitizedOutput : output
-}
-
-function sanitizeOutputPart(part: ResponsesContentPart): ResponsesContentPart {
-  if (hasInvalidImageUrl(part)) {
-    return {
-      type: "input_text",
-      text: INVALID_OUTPUT_IMAGE_PLACEHOLDER,
-    }
-  }
-
-  if (typeof part.image_url === "string" && part.type !== "input_image") {
-    return {
-      type: "input_image",
-      image_url: part.image_url,
-      detail: part.detail,
-    }
-  }
-
-  if (part.type === "output_text") {
-    return {
-      type: "input_text",
-      text: part.text ?? "",
-    }
-  }
-
-  return part
-}
-
-function hasInvalidImageUrl(part: { image_url?: unknown }): boolean {
-  if (
-    !("image_url" in part)
-    || part.image_url === null
-    || part.image_url === undefined
-  ) {
-    return false
-  }
-  return typeof part.image_url !== "string" || !isValidHttpUrl(part.image_url)
-}
-
-function isValidHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return url.protocol === "http:" || url.protocol === "https:"
-  } catch {
-    return false
-  }
-}
-
 function responsesPayloadHasImages(payload: ResponsesApiRequest): boolean {
-  if (typeof payload.input === "string") return false
-
-  return payload.input.some(
-    (item) =>
-      Array.isArray(item.content)
-      && item.content.some((part) => part.type === "input_image"),
-  )
+  return collectImageLocations(payload).length > 0
 }

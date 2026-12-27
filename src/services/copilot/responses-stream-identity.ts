@@ -1,5 +1,7 @@
 import type { ResponsesApiRequest } from "~/routes/responses/types"
 
+type RewriteItem = (item: Record<string, unknown>) => boolean
+
 interface OutputItemIdentity {
   id: string
   type?: string
@@ -49,11 +51,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
-function normalizeBlock(
-  block: string,
-  ids: Map<number, OutputItemIdentity>,
-  scope: string,
-): string {
+interface BlockContext {
+  ids: Map<number, OutputItemIdentity>
+  rewriteItem?: RewriteItem
+  scope: string
+}
+
+function normalizeBlock(block: string, context: BlockContext): string {
+  const { ids, rewriteItem, scope } = context
   const lines = block.split(/\r\n|\r|\n/)
   const data = lines
     .filter((line) => line.startsWith("data:"))
@@ -74,6 +79,7 @@ function normalizeBlock(
   ) {
     changed = normalizeCompletedOutput(event.response, ids, scope) || changed
   }
+  if (rewriteItem) changed = rewriteEventItems(event, rewriteItem) || changed
   if (!changed) return block
   return [
     ...lines.filter((line) => !line.startsWith("data:")),
@@ -156,10 +162,25 @@ function normalizeCompletedOutput(
   return changed
 }
 
+function rewriteEventItems(
+  event: Record<string, unknown>,
+  rewriteItem: RewriteItem,
+): boolean {
+  const response = isRecord(event.response) ? event.response : undefined
+  const output: Array<unknown> =
+    Array.isArray(response?.output) ? response.output : []
+  let changed = false
+  for (const item of [event.item, ...output]) {
+    if (isRecord(item)) changed = rewriteItem(item) || changed
+  }
+  return changed
+}
+
 /** Copilot rotates opaque item IDs between added, delta, and done events. */
 export function normalizeResponsesStreamIdentity(
   response: Response,
   scope: string,
+  rewriteItem?: RewriteItem,
 ): Response {
   if (
     !response.body
@@ -170,7 +191,7 @@ export function normalizeResponsesStreamIdentity(
   ) {
     return response
   }
-  const ids = new Map<number, OutputItemIdentity>()
+  const context: BlockContext = { ids: new Map(), rewriteItem, scope }
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const boundaryPattern = /\r\n\r\n|\r\r|\n\n/g
@@ -192,7 +213,7 @@ export function normalizeResponsesStreamIdentity(
       while (boundary !== null) {
         controller.enqueue(
           encoder.encode(
-            normalizeBlock(buffer.slice(blockStart, boundary.index), ids, scope)
+            normalizeBlock(buffer.slice(blockStart, boundary.index), context)
               + boundary[0],
           ),
         )
@@ -213,7 +234,7 @@ export function normalizeResponsesStreamIdentity(
       const tail = passthrough ? decoder.decode() : buffer + decoder.decode()
       if (tail.length === 0) return
       controller.enqueue(
-        encoder.encode(passthrough ? tail : normalizeBlock(tail, ids, scope)),
+        encoder.encode(passthrough ? tail : normalizeBlock(tail, context)),
       )
     },
   })
